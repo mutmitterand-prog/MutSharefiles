@@ -1,4 +1,6 @@
-import { ArrowRight, Cpu, HardDrive, RefreshCw, Smartphone, Wifi } from 'lucide-react';
+import { useState } from 'react';
+import { ArrowRight, Cpu, HardDrive, RefreshCw, Smartphone, Stethoscope, Wifi } from 'lucide-react';
+import { AiDiagnosticModal } from '@/components/AiModals';
 import { Badge, Button, Card, ErrorBanner, PageHeader, ProgressBar } from '@/components/ui';
 import { apiRequest, formatBytes, formatDate } from '@/services/api';
 import { usePolling } from '@/hooks/usePolling';
@@ -14,6 +16,7 @@ export default function PcHomePage({ onNavigate }: Props) {
     () => apiRequest<{ items: HistoryEntry[] }>('/api/local/history'),
     5000,
   );
+  const [showDiagnostic, setShowDiagnostic] = useState(false);
 
   const renew = async () => {
     await apiRequest('/api/local/pairing/renew', { method: 'POST' });
@@ -40,7 +43,15 @@ export default function PcHomePage({ onNavigate }: Props) {
 
   return (
     <>
-      <PageHeader title="Accueil" subtitle={`Bienvenue sur ${data.computerName}`} />
+      <PageHeader
+        title="Accueil"
+        subtitle={`Bienvenue sur ${data.computerName}`}
+        actions={
+          <Button variant="secondary" onClick={() => setShowDiagnostic(true)}>
+            <Stethoscope size={16} /> Diagnostic IA (Wi-Fi & OTG)
+          </Button>
+        }
+      />
 
       <div className="grid gap-5 lg:grid-cols-3">
         <Card className="lg:col-span-2">
@@ -153,6 +164,18 @@ export default function PcHomePage({ onNavigate }: Props) {
           <p className="text-sm text-slate-500">Aucun transfert pour le moment.</p>
         )}
       </Card>
+
+      {showDiagnostic && (
+        <AiDiagnosticModal
+          context={{
+            computerName: data.computerName,
+            port: data.port,
+            ips: data.ips,
+            disksCount: data.disks.length,
+          }}
+          onClose={() => setShowDiagnostic(false)}
+        />
+      )}
     </>
   );
 }

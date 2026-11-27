@@ -93,6 +93,9 @@ public final class NtfsFs implements FileSystemReader {
     @Override public String type() { return "NTFS"; }
     @Override public String label() { return label; }
     @Override public FsEntry root() { return new FsEntry("", true, 0, 5, 0, 0); }
+    @Override public String writeNotice() {
+        return "Disque NTFS en lecture seule en mode direct : vous pouvez consulter et copier les fichiers du disque vers le téléphone. Pour écrire sur ce disque, essayez « Choisir via Android » ou formatez en exFAT/FAT32.";
+    }
 
     // ---- enregistrements MFT -------------------------------------------------------------
 

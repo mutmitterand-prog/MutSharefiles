@@ -456,3 +456,65 @@ test('dossier partagé accessible par un lien ou un nom court : envoi dans un so
     await fs.writeFile(settingsFile, original);
   }
 });
+
+// ---------------------------------------------------------------- Fonctionnalités IA
+
+const aiService = await import('../src/services/aiService.js');
+
+test('IA : validation des entrées et erreur explicite 503 si GEMINI_API_KEY est absente', async () => {
+  const savedKey = process.env.GEMINI_API_KEY;
+  delete process.env.GEMINI_API_KEY;
+  try {
+    await fs.writeFile(path.join(sharedDir, 'note-ia.txt'), 'Contenu de test');
+    await assert.rejects(
+      aiService.smartSearchFiles('partage', 'ab'),
+      (e) => e.status === 400 && e.code === 'QUERY_TOO_SHORT',
+    );
+    await assert.rejects(
+      aiService.diagnoseTransferIssue('ok'),
+      (e) => e.status === 400 && e.code === 'ISSUE_TOO_SHORT',
+    );
+    await assert.rejects(
+      aiService.smartSearchFiles('partage', 'facture pdf'),
+      (e) => e.status === 503 && e.code === 'AI_NOT_CONFIGURED',
+    );
+    await assert.rejects(
+      aiService.analyzeFileWithAi('partage', 'note-ia.txt'),
+      (e) => e.status === 503 && e.code === 'AI_NOT_CONFIGURED',
+    );
+    await assert.rejects(
+      aiService.diagnoseTransferIssue('Téléphone ne détecte pas le PC'),
+      (e) => e.status === 503 && e.code === 'AI_NOT_CONFIGURED',
+    );
+  } finally {
+    if (savedKey !== undefined) process.env.GEMINI_API_KEY = savedKey;
+  }
+});
+
+test('IA : application sécurisée du classement automatique et refus des collisions/traversées', async () => {
+  await fs.writeFile(path.join(sharedDir, 'IMG_001.jpg'), 'jpeg-1');
+  const moved = await aiService.applyOrganizationSuggestion(
+    'partage',
+    'IMG_001.jpg',
+    'Photos/Vacances',
+    'Plage_Eté',
+  );
+  assert.equal(moved.ok, true);
+  assert.equal(moved.name, 'Plage_Eté.jpg');
+  assert.equal(moved.path, 'Photos/Vacances/Plage_Eté.jpg');
+  assert.equal(
+    await fs.readFile(path.join(sharedDir, 'Photos', 'Vacances', 'Plage_Eté.jpg'), 'utf8'),
+    'jpeg-1',
+  );
+
+  await fs.writeFile(path.join(sharedDir, 'IMG_002.jpg'), 'jpeg-2');
+  await assert.rejects(
+    aiService.applyOrganizationSuggestion('partage', 'IMG_002.jpg', 'Photos/Vacances', 'Plage_Eté.jpg'),
+    (e) => e.status === 409 && e.code === 'DESTINATION_EXISTS',
+  );
+  await assert.rejects(
+    aiService.applyOrganizationSuggestion('partage', 'IMG_002.jpg', '../dehors', 'Test.jpg'),
+    (e) => e.status === 400 && e.code === 'INVALID_PATH',
+  );
+});
+

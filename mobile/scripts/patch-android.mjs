@@ -94,115 +94,290 @@ public class MainActivity extends BridgeActivity {
 `,
 );
 
-// --- Plugin SAF : navigation et copie en flux des fichiers sur un support USB.
+// --- Plugin SAF : navigation et copie en flux des fichiers sur un support USB (en arrière-plan, avec sous-dossiers).
 const pluginPath = path.join(javaDir, 'UsbStoragePlugin.java');
 fs.writeFileSync(pluginPath, `package com.transfert.app;
 
-import android.content.Intent;
+import android.app.Activity;
+import android.content.ClipData;
 import android.content.ContentResolver;
 import android.content.ContentValues;
+import android.content.Intent;
+import android.database.Cursor;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Environment;
-import android.provider.MediaStore;
 import android.provider.DocumentsContract;
+import android.provider.MediaStore;
+import android.provider.OpenableColumns;
+import androidx.activity.result.ActivityResult;
 import androidx.documentfile.provider.DocumentFile;
 import com.getcapacitor.*;
 import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.List;
 
 @CapacitorPlugin(name = "UsbStorage")
 public class UsbStoragePlugin extends Plugin {
-    private PluginCall pendingPick;
-    private PluginCall pendingCopy;
-    private Uri selectedTree;
+    private String pendingTargetUri;
+
+    private Uri resolveTargetFolderUri(String currentRaw, String treeRaw) {
+        String raw = currentRaw != null && !currentRaw.isEmpty() ? currentRaw : treeRaw;
+        if (raw == null || raw.isEmpty()) return null;
+        Uri u = Uri.parse(raw);
+        if (raw.contains("/document/")) return u;
+        return DocumentsContract.buildDocumentUriUsingTree(u, DocumentsContract.getTreeDocumentId(u));
+    }
 
     @PluginMethod public void pickUsb(PluginCall call) {
-        pendingPick = call;
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
         startActivityForResult(call, intent, "treePicked");
     }
-    @ActivityCallback private void treePicked(PluginCall call, androidx.activity.result.ActivityResult result) {
+
+    @ActivityCallback private void treePicked(PluginCall call, ActivityResult result) {
         if (call == null) return;
-        if (result.getResultCode() != android.app.Activity.RESULT_OK || result.getData() == null) { call.reject("Sélection annulée"); return; }
+        if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null) { call.reject("Sélection annulée"); return; }
         Uri uri = result.getData().getData();
+        if (uri == null) { call.reject("Sélection invalide"); return; }
         try {
-            getContext().getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-            selectedTree = uri;
+            int flags = result.getData().getFlags() & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            if (flags == 0) flags = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+            getContext().getContentResolver().takePersistableUriPermission(uri, flags);
             getContext().getSharedPreferences("usb_storage", 0).edit().putString("tree", uri.toString()).apply();
-            JSObject out = new JSObject(); out.put("uri", uri.toString()); call.resolve(out);
+            JSObject out = new JSObject();
+            out.put("uri", uri.toString());
+            call.resolve(out);
         } catch (Exception e) { call.reject("Permission USB non conservable : " + e.getMessage()); }
     }
-    @PluginMethod public void list(PluginCall call) {
-        String raw = call.getString("uri");
-        if (raw == null || raw.isEmpty()) raw = getContext().getSharedPreferences("usb_storage", 0).getString("tree", null);
-        if (raw == null) { call.reject("Aucun support USB sélectionné"); return; }
-        Uri current = Uri.parse(raw);
-        String treeRaw = getContext().getSharedPreferences("usb_storage", 0).getString("tree", null);
-        if (treeRaw == null) { call.reject("Permission USB absente ; reconnectez le support"); return; }
-        Uri tree = Uri.parse(treeRaw);
-        String documentId;
-        try { documentId = current.toString().contains("/document/") ? DocumentsContract.getDocumentId(current) : DocumentsContract.getTreeDocumentId(current); }
-        catch (Exception e) { documentId = DocumentsContract.getTreeDocumentId(tree); }
-        Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, documentId);
-        JSArray items = new JSArray(); String folderName = "Support USB";
-        try (android.database.Cursor cursor = getContext().getContentResolver().query(children, new String[]{DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE, DocumentsContract.Document.COLUMN_SIZE}, null, null, null)) {
-            if (cursor == null) throw new IOException("Le système ne répond pas au support USB");
-            int idCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID);
-            int nameCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME);
-            int mimeCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE);
-            int sizeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE);
-            while (cursor.moveToNext()) {
-                String childId = cursor.getString(idCol); String childName = cursor.getString(nameCol); String mime = cursor.getString(mimeCol);
-                JSObject item = new JSObject(); item.put("name", childName == null ? "Sans nom" : childName);
-                item.put("uri", DocumentsContract.buildDocumentUriUsingTree(tree, childId).toString());
-                item.put("directory", DocumentsContract.Document.MIME_TYPE_DIR.equals(mime));
-                item.put("size", sizeCol >= 0 && !cursor.isNull(sizeCol) ? cursor.getLong(sizeCol) : 0); items.put(item);
+
+    @PluginMethod public void list(final PluginCall call) {
+        new Thread(() -> {
+            String treeRaw = getContext().getSharedPreferences("usb_storage", 0).getString("tree", null);
+            String raw = call.getString("uri");
+            if (raw == null || raw.isEmpty()) raw = treeRaw;
+            if (raw == null || treeRaw == null) { call.reject("Aucun support USB sélectionné"); return; }
+            Uri current = Uri.parse(raw);
+            Uri tree = Uri.parse(treeRaw);
+            String documentId;
+            try { documentId = current.toString().contains("/document/") ? DocumentsContract.getDocumentId(current) : DocumentsContract.getTreeDocumentId(current); }
+            catch (Exception e) { documentId = DocumentsContract.getTreeDocumentId(tree); }
+
+            ContentResolver cr = getContext().getContentResolver();
+            String folderName = "Support USB";
+            try {
+                Uri selfDoc = DocumentsContract.buildDocumentUriUsingTree(tree, documentId);
+                try (Cursor sc = cr.query(selfDoc, new String[]{DocumentsContract.Document.COLUMN_DISPLAY_NAME}, null, null, null)) {
+                    if (sc != null && sc.moveToFirst() && !sc.isNull(0)) folderName = sc.getString(0);
+                }
+            } catch (Exception ignored) { /* repli */ }
+
+            Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, documentId);
+            List<JSObject> entries = new ArrayList<>();
+            try (Cursor cursor = cr.query(children, new String[]{DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE, DocumentsContract.Document.COLUMN_SIZE}, null, null, null)) {
+                if (cursor == null) throw new IOException("Le système ne répond pas au support USB");
+                int idCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID);
+                int nameCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME);
+                int mimeCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE);
+                int sizeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE);
+                while (cursor.moveToNext()) {
+                    String childId = cursor.getString(idCol);
+                    String childName = cursor.getString(nameCol);
+                    String mime = cursor.getString(mimeCol);
+                    JSObject item = new JSObject();
+                    item.put("name", childName == null ? "Sans nom" : childName);
+                    item.put("uri", DocumentsContract.buildDocumentUriUsingTree(tree, childId).toString());
+                    item.put("directory", DocumentsContract.Document.MIME_TYPE_DIR.equals(mime));
+                    item.put("size", sizeCol >= 0 && !cursor.isNull(sizeCol) ? cursor.getLong(sizeCol) : 0);
+                    entries.add(item);
+                }
+            } catch (Exception e) { call.reject("Dossier USB inaccessible ou support débranché : " + e.getMessage()); return; }
+
+            Collections.sort(entries, new Comparator<JSObject>() {
+                @Override public int compare(JSObject a, JSObject b) {
+                    boolean ad = a.optBoolean("directory", false);
+                    boolean bd = b.optBoolean("directory", false);
+                    if (ad != bd) return ad ? -1 : 1;
+                    return a.optString("name", "").compareToIgnoreCase(b.optString("name", ""));
+                }
+            });
+            JSArray items = new JSArray();
+            for (JSObject item : entries) items.put(item);
+
+            DocumentFile docDir = DocumentFile.fromSingleUri(getContext(), resolveTargetFolderUri(raw, treeRaw));
+            boolean writable = docDir != null && docDir.canWrite();
+            JSObject out = new JSObject();
+            out.put("name", folderName);
+            out.put("writable", writable);
+            out.put("writeNotice", writable ? "Lecture et écriture prises en charge (SAF)." : "Ce support est monté en lecture seule par Android.");
+            out.put("items", items);
+            call.resolve(out);
+        }, "saf-list").start();
+    }
+
+    @PluginMethod public void createDirectory(final PluginCall call) {
+        final String name = call.getString("name");
+        if (name == null || name.trim().isEmpty()) { call.reject("Indiquez un nom de dossier."); return; }
+        new Thread(() -> {
+            String treeRaw = getContext().getSharedPreferences("usb_storage", 0).getString("tree", null);
+            String curRaw = call.getString("uri");
+            Uri parentUri = resolveTargetFolderUri(curRaw, treeRaw);
+            if (parentUri == null) { call.reject("Support USB manquant"); return; }
+            try {
+                Uri created = DocumentsContract.createDocument(getContext().getContentResolver(), parentUri, DocumentsContract.Document.MIME_TYPE_DIR, name.trim());
+                if (created == null) throw new IOException("Impossible de créer le dossier sur le support USB");
+                JSObject r = new JSObject();
+                r.put("name", name.trim());
+                r.put("uri", created.toString());
+                call.resolve(r);
+            } catch (Exception e) {
+                call.reject("Création de dossier impossible : " + e.getMessage());
             }
-        } catch (Exception e) { call.reject("Dossier USB inaccessible ou support débranché : " + e.getMessage()); return; }
-        JSObject out = new JSObject(); out.put("name", folderName); out.put("items", items); call.resolve(out);
+        }, "saf-mkdir").start();
     }
-    @PluginMethod public void copyToDownloads(PluginCall call) {
-        String raw = call.getString("uri");
-        if (raw == null) { call.reject("Fichier USB manquant"); return; }
-        Uri source = Uri.parse(raw); String name = call.getString("name", "fichier-usb");
-        ContentValues values = new ContentValues(); values.put(MediaStore.Downloads.DISPLAY_NAME, name); values.put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream");
-        if (android.os.Build.VERSION.SDK_INT >= 29) values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/TRANSFERT-USB");
-        Uri target = getContext().getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
-        if (target == null) { call.reject("Impossible de créer le fichier dans Téléchargements"); return; }
-        try (InputStream in = getContext().getContentResolver().openInputStream(source); OutputStream out = getContext().getContentResolver().openOutputStream(target)) {
-            if (in == null || out == null) throw new IOException("Flux indisponible");
-            byte[] buffer = new byte[1024 * 1024]; int n; while ((n = in.read(buffer)) >= 0) out.write(buffer, 0, n);
-            JSObject result = new JSObject(); result.put("name", name); result.put("uri", target.toString()); call.resolve(result);
-        } catch (Exception e) { getContext().getContentResolver().delete(target, null, null); call.reject("Échec de copie USB : " + e.getMessage()); }
+
+    private static File uniqueFile(File dir, String name) {
+        File f = new File(dir, name);
+        int dot = name.lastIndexOf('.');
+        String base = dot > 0 ? name.substring(0, dot) : name;
+        String ext = dot > 0 ? name.substring(dot) : "";
+        for (int k = 1; f.exists(); k++) f = new File(dir, base + " (" + k + ")" + ext);
+        return f;
     }
+
+    @PluginMethod public void copyToDownloads(final PluginCall call) {
+        new Thread(() -> {
+            String raw = call.getString("uri");
+            if (raw == null) { call.reject("Fichier USB manquant"); return; }
+            Uri source = Uri.parse(raw);
+            String name = call.getString("name", "fichier-usb");
+            ContentResolver cr = getContext().getContentResolver();
+            Uri target = null;
+            File legacy = null;
+            try {
+                OutputStream out;
+                if (Build.VERSION.SDK_INT >= 29) {
+                    ContentValues values = new ContentValues();
+                    values.put(MediaStore.Downloads.DISPLAY_NAME, name);
+                    values.put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream");
+                    values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/TRANSFERT-USB");
+                    values.put(MediaStore.Downloads.IS_PENDING, 1);
+                    target = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                    if (target == null) throw new IOException("Impossible de créer le fichier dans Téléchargements");
+                    out = cr.openOutputStream(target);
+                } else {
+                    File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "TRANSFERT-USB");
+                    if (!dir.exists() && !dir.mkdirs()) throw new IOException("Impossible de créer le dossier TRANSFERT-USB");
+                    legacy = uniqueFile(dir, name);
+                    out = new FileOutputStream(legacy);
+                }
+                if (out == null) throw new IOException("Flux de sortie indisponible");
+                try (InputStream in = cr.openInputStream(source); OutputStream closeOut = out) {
+                    if (in == null) throw new IOException("Flux source indisponible");
+                    byte[] buffer = new byte[1024 * 1024];
+                    int n;
+                    while ((n = in.read(buffer)) >= 0) closeOut.write(buffer, 0, n);
+                    closeOut.flush();
+                }
+                if (target != null) {
+                    ContentValues done = new ContentValues();
+                    done.put(MediaStore.Downloads.IS_PENDING, 0);
+                    cr.update(target, done, null, null);
+                }
+                JSObject result = new JSObject();
+                result.put("name", name);
+                result.put("uri", target != null ? target.toString() : Uri.fromFile(legacy).toString());
+                call.resolve(result);
+            } catch (Exception e) {
+                if (target != null) { try { cr.delete(target, null, null); } catch (Exception ignored) { /* ignoré */ } }
+                if (legacy != null) legacy.delete();
+                call.reject("Échec de copie USB : " + e.getMessage());
+            }
+        }, "saf-copy-down").start();
+    }
+
     @PluginMethod public void copyFromPhone(PluginCall call) {
-        String tree = call.getString("treeUri"); if (tree == null) { call.reject("Support USB manquant"); return; }
-        pendingCopy = call;
-        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT); intent.addCategory(Intent.CATEGORY_OPENABLE); intent.setType("*/*");
+        String cur = call.getString("uri");
+        String tree = call.getString("treeUri");
+        if ((cur == null || cur.isEmpty()) && (tree == null || tree.isEmpty())) { call.reject("Support USB manquant"); return; }
+        pendingTargetUri = (cur != null && !cur.isEmpty()) ? cur : tree;
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
         startActivityForResult(call, intent, "phoneFilePicked");
     }
-    @ActivityCallback private void phoneFilePicked(PluginCall call, androidx.activity.result.ActivityResult result) {
+
+    @ActivityCallback private void phoneFilePicked(final PluginCall call, final ActivityResult result) {
         if (call == null) return;
-        if (result.getResultCode() != android.app.Activity.RESULT_OK || result.getData() == null) { call.reject("Sélection annulée"); return; }
-        Uri source = result.getData().getData(); String tree = call.getString("treeUri");
-        DocumentFile root = DocumentFile.fromTreeUri(getContext(), Uri.parse(tree));
-        if (root == null || !root.canWrite()) { call.reject("Le support USB est en lecture seule ou débranché"); return; }
-        String name = "fichier";
-        android.database.Cursor c = getContext().getContentResolver().query(source, null, null, null, null);
-        if (c != null) { try { int i = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME); if (i >= 0 && c.moveToFirst()) name = c.getString(i); } finally { c.close(); } }
-        String mime = getContext().getContentResolver().getType(source); if (mime == null) mime = "application/octet-stream";
-        String finalName = name; int dot = name.lastIndexOf('.'); String base = dot > 0 ? name.substring(0, dot) : name; String ext = dot > 0 ? name.substring(dot) : ""; int k = 1;
-        while (root.findFile(finalName) != null) finalName = base + " (" + (k++) + ")" + ext;
-        DocumentFile dest = root.createFile(mime, finalName);
-        if (dest == null) { call.reject("Impossible de créer le fichier sur le support USB"); return; }
-        try (InputStream in = getContext().getContentResolver().openInputStream(source); OutputStream out = getContext().getContentResolver().openOutputStream(dest.getUri())) {
-            if (in == null || out == null) throw new IOException("Flux indisponible"); byte[] buffer = new byte[1024 * 1024]; int n; while ((n = in.read(buffer)) >= 0) out.write(buffer, 0, n);
-            JSObject resultJson = new JSObject(); resultJson.put("name", finalName); call.resolve(resultJson);
-        } catch (Exception e) { dest.delete(); call.reject("Échec de copie vers USB : " + e.getMessage()); }
+        if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null) { call.reject("Sélection annulée"); return; }
+        final List<Uri> sources = new ArrayList<>();
+        Intent data = result.getData();
+        ClipData clip = data.getClipData();
+        if (clip != null) {
+            for (int i = 0; i < clip.getItemCount(); i++) {
+                Uri u = clip.getItemAt(i).getUri();
+                if (u != null) sources.add(u);
+            }
+        } else if (data.getData() != null) {
+            sources.add(data.getData());
+        }
+        if (sources.isEmpty()) { call.reject("Aucun fichier sélectionné"); return; }
+
+        new Thread(() -> {
+            ContentResolver cr = getContext().getContentResolver();
+            String treeRaw = getContext().getSharedPreferences("usb_storage", 0).getString("tree", null);
+            Uri parentDocUri = resolveTargetFolderUri(pendingTargetUri != null ? pendingTargetUri : call.getString("uri"), call.getString("treeUri") != null ? call.getString("treeUri") : treeRaw);
+            if (parentDocUri == null) { call.reject("Dossier USB introuvable"); return; }
+
+            DocumentFile parentDoc = DocumentFile.fromSingleUri(getContext(), parentDocUri);
+            if (parentDoc == null || !parentDoc.canWrite()) {
+                call.reject("Le support USB est en lecture seule ou débranché");
+                return;
+            }
+
+            try {
+                String lastName = "";
+                for (Uri source : sources) {
+                    String name = "fichier";
+                    try (Cursor c = cr.query(source, null, null, null, null)) {
+                        if (c != null && c.moveToFirst()) {
+                            int i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                            if (i >= 0 && !c.isNull(i)) name = c.getString(i);
+                        }
+                    }
+                    String mime = cr.getType(source);
+                    if (mime == null) mime = "application/octet-stream";
+                    Uri destUri = DocumentsContract.createDocument(cr, parentDocUri, mime, name);
+                    if (destUri == null) throw new IOException("Impossible de créer « " + name + " » sur le support USB");
+                    try (InputStream in = cr.openInputStream(source); OutputStream out = cr.openOutputStream(destUri)) {
+                        if (in == null || out == null) throw new IOException("Flux indisponible");
+                        byte[] buffer = new byte[1024 * 1024];
+                        int n;
+                        while ((n = in.read(buffer)) >= 0) out.write(buffer, 0, n);
+                        out.flush();
+                    } catch (Exception e) {
+                        try { DocumentsContract.deleteDocument(cr, destUri); } catch (Exception ignored) { /* ignoré */ }
+                        throw e;
+                    }
+                    lastName = name;
+                }
+                JSObject resultJson = new JSObject();
+                resultJson.put("count", sources.size());
+                resultJson.put("name", sources.size() == 1 ? lastName : sources.size() + " fichiers");
+                call.resolve(resultJson);
+            } catch (Exception e) {
+                call.reject("Échec de copie vers USB : " + e.getMessage());
+            }
+        }, "saf-copy-up").start();
     }
 }
 `);
@@ -235,8 +410,8 @@ if (!gradleDeps.includes('androidx.documentfile:documentfile')) {
 
 // --- build.gradle : version
 let gradle = fs.readFileSync(gradlePath, 'utf8');
-const versionName = process.env.APP_VERSION || '1.0.14';
-const versionCode = process.env.APP_VERSION_CODE || '14';
+const versionName = process.env.APP_VERSION || '1.0.15';
+const versionCode = process.env.APP_VERSION_CODE || '15';
 gradle = mustReplace(gradle, /versionCode \d+/, `versionCode ${versionCode}`, 'versionCode');
 gradle = mustReplace(gradle, /versionName "[^"]*"/, `versionName "${versionName}"`, 'versionName');
 fs.writeFileSync(gradlePath, gradle);

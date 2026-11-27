@@ -15,14 +15,25 @@
 
     <section id="usb-panel" class="usb-panel">
       <h2>Clé USB / disque dur OTG</h2>
-      <p class="hint">Branchez le support avec l'adaptateur OTG. « Détecter » lit directement les disques NTFS, exFAT et FAT32 (lecture, copie vers le téléphone). « Via Android » utilise le sélecteur du système (écriture possible si Android a monté le volume).</p>
+      <p class="hint">Branchez le support avec l'adaptateur OTG. « Détecter » lit et écrit directement sur FAT32 et exFAT, et lit NTFS (copie vers le téléphone). « Via Android » utilise le sélecteur du système si Android a monté le volume.</p>
       <button id="usb-direct" type="button">Détecter le support (NTFS, exFAT, FAT32)</button>
-      <button id="usb-connect" type="button">Choisir via Android (écriture possible)</button>
+      <button id="usb-connect" type="button">Choisir via Android (SAF)</button>
       <div id="usb-status" role="status" aria-live="polite">Aucun support sélectionné.</div>
+      <ul id="usb-devices"></ul>
       <ul id="usb-volumes"></ul>
       <div id="usb-actions" hidden>
-        <button id="usb-up" type="button">← Dossier parent</button>
-        <button id="usb-to-phone" type="button">Choisir un fichier Android à copier sur USB</button>
+        <div class="usb-toolbar">
+          <button id="usb-up" type="button">← Dossier parent</button>
+          <button id="usb-mkdir" type="button" hidden>+ Nouveau dossier</button>
+          <button id="usb-to-phone" type="button" hidden>Envoyer vers ce dossier USB</button>
+          <button id="usb-eject" type="button">Éjecter</button>
+        </div>
+        <form id="usb-mkdir-form" class="usb-mkdir-form" hidden autocomplete="off">
+          <input id="usb-mkdir-name" type="text" placeholder="Nom du nouveau dossier" aria-label="Nom du nouveau dossier" />
+          <button type="submit">Créer</button>
+          <button id="usb-mkdir-cancel" type="button">Annuler</button>
+        </form>
+        <p id="usb-rw-note" class="hint usb-note" hidden></p>
         <ul id="usb-list"></ul>
       </div>
     </section>

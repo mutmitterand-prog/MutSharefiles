@@ -13,6 +13,7 @@
     "test": "node --test test/paths.test.js test/services.test.js test/transfers.test.js test/port.test.js"
   },
   "dependencies": {
+    "@google/genai": "^3.6.1",
     "express": "^5.3.0",
     "qrcode": "^1.5.4"
   }

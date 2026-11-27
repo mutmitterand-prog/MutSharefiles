@@ -232,7 +232,7 @@ function showWindow() {
       return { action: 'deny' };
     });
     mainWindow.webContents.on('will-navigate', (event, url) => {
-      if (!url.startsWith(urlLocal())) {
+      if (url !== urlLocal() && !url.startsWith(`${urlLocal()}/`)) {
         event.preventDefault();
         shell.openExternal(url);
       }

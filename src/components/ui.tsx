@@ -78,14 +78,17 @@ export function Modal({
   title,
   children,
   onClose,
+  maxWidth = 'md',
 }: {
   title: string;
   children: ReactNode;
   onClose?: () => void;
+  maxWidth?: 'md' | 'lg' | 'xl';
 }) {
+  const widthClass = maxWidth === 'xl' ? 'max-w-2xl' : maxWidth === 'lg' ? 'max-w-lg' : 'max-w-md';
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/60 p-4 backdrop-blur-sm sm:items-center">
-      <div className="w-full max-w-md animate-[fadeIn_200ms_ease-out] rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+      <div className={`w-full ${widthClass} max-h-[90vh] overflow-y-auto animate-[fadeIn_200ms_ease-out] rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900`}>
         <div className="mb-4 flex items-center justify-between gap-4">
           <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">{title}</h2>
           {onClose && (

@@ -35,14 +35,16 @@ function errorHandler(error, req, res, next) {
   res.status(500).json({ error: 'INTERNAL', message: 'Une erreur interne est survenue.' });
 }
 
-export function createApp({ onShutdown }) {
+export function createApp({ onShutdown, serveStatic = true, frontendMiddleware = null }) {
   const app = express();
   app.disable('x-powered-by');
   app.use(express.json({ limit: '64kb' }));
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
-    res.setHeader('X-Frame-Options', 'DENY');
+    if (process.env.TRANSFERT_ALLOW_REMOTE !== '1') {
+      res.setHeader('X-Frame-Options', 'DENY');
+    }
     next();
   });
   app.use('/api', (req, res, next) => {
@@ -76,12 +78,14 @@ export function createApp({ onShutdown }) {
   });
   app.use('/api', api);
 
-  if (existsSync(WEB_DIST_DIR)) {
+  if (frontendMiddleware) {
+    app.use(frontendMiddleware);
+  } else if (serveStatic && existsSync(WEB_DIST_DIR)) {
     app.use(express.static(WEB_DIST_DIR, { index: 'index.html', maxAge: 0 }));
     app.get('/{*splat}', (req, res) => {
       res.sendFile(path.join(WEB_DIST_DIR, 'index.html'));
     });
-  } else {
+  } else if (serveStatic) {
     app.get('/', (req, res) => {
       res.type('text/plain; charset=utf-8').send('Interface non compilée. Exécutez scripts/install-windows.bat puis npm run build.');
     });

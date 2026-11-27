@@ -8,6 +8,7 @@ import { listFolder, resolveFileInFolder } from '../services/fileBrowserService.
 import { createDownloadTicket } from '../services/downloadTicketService.js';
 import { getOutboxItem, listOutbox } from '../services/outboxService.js';
 import { listHistory } from '../services/historyService.js';
+import { analyzeFileWithAi, diagnoseTransferIssue, smartSearchFiles } from '../services/aiService.js';
 import { createUploadRouter } from './transferRoutes.js';
 
 export function createDeviceRouter() {
@@ -32,6 +33,26 @@ export function createDeviceRouter() {
   router.get('/files', async (req, res) => {
     const listing = await listFolder(String(req.query.root ?? ''), String(req.query.path ?? ''));
     res.json(listing);
+  });
+
+  router.post('/ai/search', async (req, res) => {
+    const { rootId, query } = req.body ?? {};
+    res.json(await smartSearchFiles(String(rootId ?? ''), String(query ?? '')));
+  });
+
+  router.post('/ai/analyze-file', async (req, res) => {
+    const { rootId, path: filePath } = req.body ?? {};
+    res.json(await analyzeFileWithAi(String(rootId ?? ''), String(filePath ?? '')));
+  });
+
+  router.post('/ai/diagnose', async (req, res) => {
+    const { issue, context } = req.body ?? {};
+    res.json(
+      await diagnoseTransferIssue(String(issue ?? ''), {
+        ...(typeof context === 'object' && context !== null ? context : {}),
+        fromDevice: req.actor?.name ?? 'Téléphone',
+      }),
+    );
   });
 
   router.get('/outbox', async (req, res) => {

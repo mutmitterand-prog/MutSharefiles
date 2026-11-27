@@ -27,7 +27,7 @@ jobs:
           node-version: 20
 
       - name: Installer les dépendances de l'interface
-        run: npm ci
+        run: npm install --no-audit --no-fund
 
       - name: Construire l'interface web
         run: npm run build

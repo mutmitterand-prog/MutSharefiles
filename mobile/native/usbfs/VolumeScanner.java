@@ -64,27 +64,42 @@ public final class VolumeScanner {
         }
     }
 
+    private static boolean hasValidMbrSignatureAndEntries(byte[] first, long totalSectors) {
+        if (Le.u16(first, 510) != 0xAA55) return false;
+        boolean found = false;
+        for (int i = 0; i < 4; i++) {
+            int o = 446 + 16 * i;
+            int boot = Le.u8(first, o);
+            int type = Le.u8(first, o + 4);
+            long lba = Le.u32(first, o + 8);
+            long cnt = Le.u32(first, o + 12);
+            if (type == 0 && cnt == 0) continue;
+            if (boot != 0x00 && boot != 0x80) return false;
+            if (type == 0xEE && lba == 1) return true; // GPT protectif
+            if (lba == 0 || cnt == 0 || lba >= totalSectors) return false;
+            found = true;
+        }
+        return found;
+    }
+
+    private static boolean isMsrPartitionType(byte[] t, int o) {
+        // GUID MSR Microsoft : E3C9E316-0B5C-4DB8-817D-F92DF00215AE (mixed-endian)
+        byte[] msr = {0x16, (byte) 0xE3, (byte) 0xC9, (byte) 0xE3, 0x5C, 0x0B, (byte) 0xB8, 0x4D, (byte) 0x81, 0x7D, (byte) 0xF9, 0x2D, (byte) 0xF0, 0x02, 0x15, (byte) 0xAE};
+        for (int i = 0; i < 16; i++) if (t[o + i] != msr[i]) return false;
+        return true;
+    }
+
     public static List<Volume> scan(BlockDevice dev, List<String> notes) throws IOException {
         ByteSource whole = new ByteSource(dev);
         int bs = dev.blockSize();
+        long totalSectors = dev.blockCount();
         List<Volume> vols = new ArrayList<>();
         byte[] first = whole.readFully(0, 512);
 
-        FileSystemReader direct = null;
-        String oem = new String(first, 3, 8, StandardCharsets.ISO_8859_1);
-        boolean fatLabel = new String(first, 54, 3, StandardCharsets.ISO_8859_1).equals("FAT")
-                || new String(first, 82, 3, StandardCharsets.ISO_8859_1).equals("FAT");
-        if (NtfsFs.matches(first) || ExFatFs.matches(first) || oem.startsWith("-FVE-FS-") || (FatFs.matches(first) && fatLabel)) {
-            direct = openFileSystem(whole, "Disque", notes);
-        }
-        if (direct != null) {
-            vols.add(new Volume(direct, titleFor(direct, whole.length()), whole.length()));
-            return vols;
-        }
-
         List<Part> parts = new ArrayList<>();
         boolean gpt = false;
-        if (Le.u16(first, 510) == 0xAA55) {
+        boolean mbrValid = hasValidMbrSignatureAndEntries(first, totalSectors);
+        if (mbrValid) {
             for (int i = 0; i < 4; i++) {
                 int o = 446 + 16 * i;
                 int type = Le.u8(first, o + 4);
@@ -111,12 +126,27 @@ public final class VolumeScanner {
                     int o = (int) (i * size);
                     boolean used = false;
                     for (int k = 0; k < 16; k++) if (t[o + k] != 0) { used = true; break; }
-                    if (!used) continue;
+                    if (!used || isMsrPartitionType(t, o)) continue;
                     long firstLba = Le.u64(t, o + 32);
                     long lastLba = Le.u64(t, o + 40);
                     if (lastLba < firstLba) continue;
                     String name = new String(t, o + 56, 72, StandardCharsets.UTF_16LE).replace("\u0000", "").trim();
                     parts.add(new Part(firstLba, lastLba - firstLba + 1, name.isEmpty() ? "GPT" : name));
+                }
+            }
+        }
+
+        // Disque sans table de partitions (superfloppy) : si aucune partition MBR/GPT valide n'est trouvée,
+        // ou si LBA 0 commence par un saut BPB valide sans table de partitions.
+        if (parts.isEmpty() && !gpt) {
+            String oem = new String(first, 3, 8, StandardCharsets.ISO_8859_1);
+            boolean fatLabel = new String(first, 54, 3, StandardCharsets.ISO_8859_1).equals("FAT")
+                    || new String(first, 82, 3, StandardCharsets.ISO_8859_1).equals("FAT");
+            if (NtfsFs.matches(first) || ExFatFs.matches(first) || oem.startsWith("-FVE-FS-") || (FatFs.matches(first) && fatLabel)) {
+                FileSystemReader direct = openFileSystem(whole, "Disque", notes);
+                if (direct != null) {
+                    vols.add(new Volume(direct, titleFor(direct, whole.length()), whole.length()));
+                    return vols;
                 }
             }
         }
@@ -130,6 +160,21 @@ public final class VolumeScanner {
             FileSystemReader fs = openFileSystem(slice, "Partition " + index + " (" + p.hint + ")", notes);
             if (fs != null) vols.add(new Volume(fs, "Partition " + index + " — " + titleFor(fs, slice.length()), slice.length()));
         }
+
+        // Dernier recours si MBR semblait contenir des données mais aucune partition n'était un volume : tester LBA 0 direct.
+        if (vols.isEmpty() && !gpt) {
+            String oem = new String(first, 3, 8, StandardCharsets.ISO_8859_1);
+            boolean fatLabel = new String(first, 54, 3, StandardCharsets.ISO_8859_1).equals("FAT")
+                    || new String(first, 82, 3, StandardCharsets.ISO_8859_1).equals("FAT");
+            if (NtfsFs.matches(first) || ExFatFs.matches(first) || oem.startsWith("-FVE-FS-") || (FatFs.matches(first) && fatLabel)) {
+                FileSystemReader direct = openFileSystem(whole, "Disque", notes);
+                if (direct != null) {
+                    vols.add(new Volume(direct, titleFor(direct, whole.length()), whole.length()));
+                    return vols;
+                }
+            }
+        }
+
         if (vols.isEmpty() && notes.isEmpty()) notes.add("Aucune partition FAT32, exFAT ou NTFS lisible n'a été trouvée sur ce support.");
         return vols;
     }

@@ -4,7 +4,7 @@ import java.io.IOException;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-/** Lecture par octets au-dessus d'un BlockDevice, avec petit cache de blocs ; peut représenter une partition. */
+/** Lecture et écriture par octets au-dessus d'un BlockDevice, avec cache cohérent de blocs. */
 public final class ByteSource {
     private static final class Root {
         final BlockDevice dev;
@@ -16,7 +16,7 @@ public final class ByteSource {
         Root(BlockDevice dev) {
             this.dev = dev;
             this.bs = dev.blockSize();
-            this.maxBlocks = Math.max(1, (256 * 1024) / bs);
+            this.maxBlocks = Math.max(1, (120 * 1024) / bs);
         }
     }
 
@@ -34,6 +34,7 @@ public final class ByteSource {
 
     public long length() { return length; }
     public int blockSize() { return root.bs; }
+    public boolean isReadOnly() { return root.dev.isReadOnly(); }
 
     /** Lit jusqu'à len octets ; retourne le nombre d'octets lus (0 si pos est au-delà de la fin). */
     public int read(long pos, byte[] dst, int off, int len) throws IOException {
@@ -49,8 +50,14 @@ public final class ByteSource {
                 int remaining = len - done;
                 if (inBlock == 0 && remaining >= root.bs) {
                     int blocks = Math.min(remaining / root.bs, root.maxBlocks);
-                    root.dev.readBlocks(lba, blocks, dst, off + done);
-                    done += blocks * root.bs;
+                    byte[] cached = blocks == 1 ? root.cache.get(lba) : null;
+                    if (cached != null) {
+                        System.arraycopy(cached, 0, dst, off + done, root.bs);
+                        done += root.bs;
+                    } else {
+                        root.dev.readBlocks(lba, blocks, dst, off + done);
+                        done += blocks * root.bs;
+                    }
                 } else {
                     byte[] b = root.cache.get(lba);
                     if (b == null) {
@@ -71,5 +78,44 @@ public final class ByteSource {
         byte[] b = new byte[len];
         if (read(pos, b, 0, len) != len) throw new IOException("Fin du support atteinte");
         return b;
+    }
+
+    /** Écrit len octets à la position pos en maintenant la cohérence du cache de blocs. */
+    public void write(long pos, byte[] src, int off, int len) throws IOException {
+        if (pos < 0 || len < 0 || pos + len > length) throw new IOException("Écriture hors de la partition");
+        if (len == 0) return;
+        if (root.dev.isReadOnly()) throw new IOException("Le support USB est protégé en écriture.");
+        synchronized (root) {
+            int done = 0;
+            while (done < len) {
+                long abs = base + pos + done;
+                long lba = abs / root.bs;
+                int inBlock = (int) (abs % root.bs);
+                int remaining = len - done;
+                if (inBlock == 0 && remaining >= root.bs) {
+                    int blocks = Math.min(remaining / root.bs, root.maxBlocks);
+                    root.dev.writeBlocks(lba, blocks, src, off + done);
+                    for (int i = 0; i < blocks; i++) root.cache.remove(lba + i);
+                    done += blocks * root.bs;
+                } else {
+                    byte[] b = root.cache.get(lba);
+                    if (b == null) {
+                        b = new byte[root.bs];
+                        root.dev.readBlocks(lba, 1, b, 0);
+                    }
+                    int n = Math.min(root.bs - inBlock, remaining);
+                    System.arraycopy(src, off + done, b, inBlock, n);
+                    root.dev.writeBlocks(lba, 1, b, 0);
+                    root.cache.put(lba, b);
+                    done += n;
+                }
+            }
+        }
+    }
+
+    public void flush() throws IOException {
+        synchronized (root) {
+            root.dev.sync();
+        }
     }
 }

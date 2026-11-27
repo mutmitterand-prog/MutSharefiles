@@ -1,12 +1,16 @@
 package com.transfert.app;
 
+import android.app.Activity;
 import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
+import android.content.ClipData;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.res.AssetFileDescriptor;
+import android.database.Cursor;
 import android.hardware.usb.UsbConstants;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbDeviceConnection;
@@ -17,12 +21,15 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
 import android.provider.MediaStore;
+import android.provider.OpenableColumns;
 import android.webkit.MimeTypeMap;
+import androidx.activity.result.ActivityResult;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.transfert.app.usbfs.BulkTransport;
 import com.transfert.app.usbfs.FileSystemReader;
@@ -31,8 +38,10 @@ import com.transfert.app.usbfs.FsFile;
 import com.transfert.app.usbfs.ScsiBlockDevice;
 import com.transfert.app.usbfs.VolumeScanner;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -40,10 +49,11 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Lecture directe des clés USB et disques durs branchés en OTG (API USB Host d'Android).
- * Pilotes intégrés (lecture seule) : FAT16/FAT32, exFAT et NTFS, indépendants du montage Android.
+ * Accès direct aux clés USB et disques durs branchés en OTG (API USB Host d'Android).
+ * Pilotes intégrés : lecture FAT16/FAT32, exFAT et NTFS ; écriture directe sur FAT16/FAT32 et exFAT.
  */
 @CapacitorPlugin(name = "UsbDirect")
 public class UsbDirectPlugin extends Plugin {
@@ -67,16 +77,40 @@ public class UsbDirectPlugin extends Plugin {
     private volatile long copyTotal;
     private volatile String copyName = "";
     private volatile String phase = "";
+    private String pendingUploadToken;
 
     // ---- détection --------------------------------------------------------------------------
 
     private UsbManager manager() { return (UsbManager) getContext().getSystemService(Context.USB_SERVICE); }
 
-    /** Interface « Bulk-Only » (classe 8, SCSI) d'un périphérique de stockage, ou null. */
+    private static boolean hasBulkPair(UsbInterface in) {
+        boolean hasIn = false;
+        boolean hasOut = false;
+        for (int i = 0; i < in.getEndpointCount(); i++) {
+            UsbEndpoint ep = in.getEndpoint(i);
+            if (ep.getType() != UsbConstants.USB_ENDPOINT_XFER_BULK) continue;
+            if (ep.getDirection() == UsbConstants.USB_DIR_IN) hasIn = true;
+            else hasOut = true;
+        }
+        return hasIn && hasOut;
+    }
+
+    /** Interface « Bulk-Only » (classe 8, protocole 0x50) d'un périphérique de stockage, ou null. */
     private static UsbInterface massStorageInterface(UsbDevice d) {
         for (int i = 0; i < d.getInterfaceCount(); i++) {
             UsbInterface in = d.getInterface(i);
-            if (in.getInterfaceClass() == UsbConstants.USB_CLASS_MASS_STORAGE && in.getInterfaceSubclass() == 6 && in.getInterfaceProtocol() == 0x50) {
+            if (in.getInterfaceClass() == UsbConstants.USB_CLASS_MASS_STORAGE
+                    && in.getInterfaceSubclass() == 6
+                    && in.getInterfaceProtocol() == 0x50
+                    && hasBulkPair(in)) {
+                return in;
+            }
+        }
+        for (int i = 0; i < d.getInterfaceCount(); i++) {
+            UsbInterface in = d.getInterface(i);
+            if (in.getInterfaceClass() == UsbConstants.USB_CLASS_MASS_STORAGE
+                    && in.getInterfaceProtocol() == 0x50
+                    && hasBulkPair(in)) {
                 return in;
             }
         }
@@ -86,7 +120,7 @@ public class UsbDirectPlugin extends Plugin {
     private static String deviceLabel(UsbDevice d) {
         String name = null;
         try { name = d.getProductName(); } catch (Exception ignored) { /* indisponible */ }
-        return name == null || name.trim().isEmpty() ? String.format("USB %04x:%04x", d.getVendorId(), d.getProductId()) : name;
+        return name == null || name.trim().isEmpty() ? String.format("USB %04x:%04x", d.getVendorId(), d.getProductId()) : name.trim();
     }
 
     @PluginMethod
@@ -101,6 +135,8 @@ public class UsbDirectPlugin extends Plugin {
                 o.put("id", d.getDeviceName());
                 o.put("name", deviceLabel(d));
                 o.put("permission", m.hasPermission(d));
+                o.put("vendorId", d.getVendorId());
+                o.put("productId", d.getProductId());
                 devices.put(o);
             }
         }
@@ -126,21 +162,27 @@ public class UsbDirectPlugin extends Plugin {
         final UsbDevice dev = target;
         if (m.hasPermission(dev)) { startOpen(call, dev); return; }
 
+        final AtomicBoolean handled = new AtomicBoolean(false);
         BroadcastReceiver receiver = new BroadcastReceiver() {
             @Override public void onReceive(Context context, Intent intent) {
+                if (!ACTION_PERMISSION.equals(intent.getAction())) return;
+                if (!handled.compareAndSet(false, true)) return;
                 try { getContext().unregisterReceiver(this); } catch (Exception ignored) { /* déjà retiré */ }
                 boolean granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false) || m.hasPermission(dev);
                 if (granted) startOpen(call, dev);
-                else call.reject("Accès USB refusé. Acceptez la demande d'Android pour lire le support.");
+                else call.reject("Accès USB refusé. Acceptez la demande d'Android pour accéder au support.");
             }
         };
         IntentFilter filter = new IntentFilter(ACTION_PERMISSION);
-        if (Build.VERSION.SDK_INT >= 33) getContext().registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED);
-        else getContext().registerReceiver(receiver, filter);
+        if (Build.VERSION.SDK_INT >= 33) {
+            getContext().registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED);
+        } else {
+            getContext().registerReceiver(receiver, filter);
+        }
         Intent intent = new Intent(ACTION_PERMISSION);
         intent.setPackage(getContext().getPackageName());
         int flags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);
-        m.requestPermission(dev, PendingIntent.getBroadcast(getContext(), 0, intent, flags));
+        m.requestPermission(dev, PendingIntent.getBroadcast(getContext(), dev.getDeviceId(), intent, flags));
     }
 
     private void startOpen(final PluginCall call, final UsbDevice dev) {
@@ -150,12 +192,15 @@ public class UsbDirectPlugin extends Plugin {
                     phase = "Ouverture du support…";
                     closeInternal();
                     UsbInterface iface = massStorageInterface(dev);
+                    if (iface == null) throw new IOException("Interface de stockage USB introuvable.");
                     UsbDeviceConnection c = manager().openDevice(dev);
                     if (c == null) throw new IOException("Android n'a pas pu ouvrir le périphérique USB.");
                     synchronized (UsbDirectPlugin.this) { connection = c; }
                     if (!c.claimInterface(iface, true)) throw new IOException("Impossible de prendre le contrôle du support de stockage USB.");
                     synchronized (UsbDirectPlugin.this) { claimed = iface; }
-                    c.setInterface(iface);
+                    if (iface.getAlternateSetting() != 0) {
+                        c.setInterface(iface);
+                    }
                     UsbEndpoint in = null;
                     UsbEndpoint out = null;
                     for (int i = 0; i < iface.getEndpointCount(); i++) {
@@ -180,12 +225,17 @@ public class UsbDirectPlugin extends Plugin {
                     }
                     for (int i = 0; i < found.size(); i++) {
                         FileSystemReader fs = found.get(i).fs;
+                        long free = -1;
+                        try { free = fs.freeSpace(); } catch (Exception ignored) { /* facultatif */ }
                         JSObject o = new JSObject();
                         o.put("index", i);
                         o.put("title", found.get(i).title);
                         o.put("type", fs.type());
                         o.put("label", fs.label());
                         o.put("size", found.get(i).sizeBytes);
+                        o.put("free", free);
+                        o.put("writable", fs.canWrite());
+                        o.put("writeNotice", fs.writeNotice());
                         vols.put(o);
                     }
                     JSArray noteArray = new JSArray();
@@ -279,8 +329,14 @@ public class UsbDirectPlugin extends Plugin {
                         o.put("size", e.directory ? 0L : e.size);
                         items.put(o);
                     }
+                    String folderTitle = node.entry.name.isEmpty()
+                            ? (fs.label().isEmpty() ? fs.type() : fs.label())
+                            : node.entry.name;
                     JSObject r = new JSObject();
-                    r.put("name", fs.label().isEmpty() ? fs.type() : fs.label());
+                    r.put("name", folderTitle);
+                    r.put("type", fs.type());
+                    r.put("writable", fs.canWrite());
+                    r.put("writeNotice", fs.writeNotice());
                     r.put("items", items);
                     call.resolve(r);
                 } catch (Exception e) {
@@ -288,6 +344,34 @@ public class UsbDirectPlugin extends Plugin {
                 }
             }
         }, "usb-list").start();
+    }
+
+    @PluginMethod
+    public void createDirectory(final PluginCall call) {
+        final String token = call.getString("token");
+        final String name = call.getString("name");
+        if (name == null || name.trim().isEmpty()) {
+            call.reject("Indiquez un nom de dossier.");
+            return;
+        }
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    Node node = resolveNode(token);
+                    if (node == null || !node.entry.directory) throw new IOException("Dossier introuvable : reconnectez le support.");
+                    FileSystemReader fs;
+                    synchronized (UsbDirectPlugin.this) { fs = volumes.get(node.volume).fs; }
+                    if (!fs.canWrite()) throw new IOException(fs.writeNotice());
+                    FsEntry created = fs.createDirectory(node.entry, name.trim());
+                    JSObject r = new JSObject();
+                    r.put("name", created.name);
+                    r.put("uri", register(new Node(created, node.volume)));
+                    call.resolve(r);
+                } catch (Exception e) {
+                    call.reject("Création de dossier impossible : " + e.getMessage());
+                }
+            }
+        }, "usb-mkdir").start();
     }
 
     // ---- copie vers Téléchargements -----------------------------------------------------------
@@ -385,6 +469,164 @@ public class UsbDirectPlugin extends Plugin {
         }, "usb-copy").start();
     }
 
+    // ---- copie depuis téléphone vers support USB ----------------------------------------------
+
+    @PluginMethod
+    public void copyFromPhone(final PluginCall call) {
+        if (copying) { call.reject("Une copie est déjà en cours."); return; }
+        String token = call.getString("token");
+        Node node = resolveNode(token);
+        if (node == null || !node.entry.directory) {
+            call.reject("Dossier de destination introuvable : rouvrez le dossier.");
+            return;
+        }
+        FileSystemReader fs;
+        synchronized (UsbDirectPlugin.this) { fs = volumes.get(node.volume).fs; }
+        if (!fs.canWrite()) {
+            call.reject(fs.writeNotice());
+            return;
+        }
+        pendingUploadToken = token;
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        startActivityForResult(call, intent, "phoneFilesPicked");
+    }
+
+    private static final class SourceMeta {
+        final String name;
+        final long size;
+        SourceMeta(String name, long size) { this.name = name; this.size = size; }
+    }
+
+    private SourceMeta querySourceMeta(ContentResolver cr, Uri uri) {
+        String name = "fichier";
+        long size = -1;
+        Cursor c = cr.query(uri, null, null, null, null);
+        if (c != null) {
+            try {
+                if (c.moveToFirst()) {
+                    int nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                    int sizeIdx = c.getColumnIndex(OpenableColumns.SIZE);
+                    if (nameIdx >= 0 && !c.isNull(nameIdx)) name = c.getString(nameIdx);
+                    if (sizeIdx >= 0 && !c.isNull(sizeIdx)) size = c.getLong(sizeIdx);
+                }
+            } finally {
+                c.close();
+            }
+        }
+        if (size < 0) {
+            try (AssetFileDescriptor afd = cr.openAssetFileDescriptor(uri, "r")) {
+                if (afd != null && afd.getLength() >= 0) size = afd.getLength();
+            } catch (Exception ignored) { /* ignoré */ }
+        }
+        return new SourceMeta(name, size);
+    }
+
+    @ActivityCallback
+    private void phoneFilesPicked(final PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null) {
+            call.reject("Sélection annulée");
+            return;
+        }
+        final List<Uri> sources = new ArrayList<>();
+        Intent data = result.getData();
+        ClipData clip = data.getClipData();
+        if (clip != null) {
+            for (int i = 0; i < clip.getItemCount(); i++) {
+                Uri u = clip.getItemAt(i).getUri();
+                if (u != null) sources.add(u);
+            }
+        } else if (data.getData() != null) {
+            sources.add(data.getData());
+        }
+        if (sources.isEmpty()) { call.reject("Aucun fichier sélectionné"); return; }
+
+        final String targetToken = pendingUploadToken != null ? pendingUploadToken : call.getString("token");
+        final Node node = resolveNode(targetToken);
+        if (node == null || !node.entry.directory) {
+            call.reject("Dossier de destination introuvable : reconnectez le support.");
+            return;
+        }
+
+        copying = true;
+        cancelRequested = false;
+        copyDone = 0;
+        copyTotal = 0;
+        copyName = "";
+
+        new Thread(new Runnable() {
+            @Override public void run() {
+                ContentResolver cr = getContext().getContentResolver();
+                try {
+                    FileSystemReader fs;
+                    synchronized (UsbDirectPlugin.this) { fs = volumes.get(node.volume).fs; }
+                    if (!fs.canWrite()) throw new IOException(fs.writeNotice());
+
+                    long totalBytes = 0;
+                    String lastName = "";
+                    for (Uri srcUri : sources) {
+                        if (cancelRequested) throw new IOException("Copie annulée");
+                        SourceMeta meta = querySourceMeta(cr, srcUri);
+                        copyName = meta.name;
+                        copyDone = 0;
+                        File tempFile = null;
+                        try {
+                            long exactSize = meta.size;
+                            InputStream in;
+                            if (exactSize < 0) {
+                                // Taille inconnue : mise en cache temporaire pour connaître la taille exacte.
+                                tempFile = File.createTempFile("usb-up-", ".tmp", getContext().getCacheDir());
+                                try (InputStream raw = cr.openInputStream(srcUri); FileOutputStream tmpOut = new FileOutputStream(tempFile)) {
+                                    if (raw == null) throw new IOException("Impossible de lire le fichier sélectionné.");
+                                    byte[] buf = new byte[256 * 1024];
+                                    int n;
+                                    while ((n = raw.read(buf)) >= 0) {
+                                        if (cancelRequested) throw new IOException("Copie annulée");
+                                        tmpOut.write(buf, 0, n);
+                                    }
+                                }
+                                exactSize = tempFile.length();
+                                in = new FileInputStream(tempFile);
+                            } else {
+                                in = cr.openInputStream(srcUri);
+                                if (in == null) throw new IOException("Impossible de lire le fichier sélectionné.");
+                            }
+                            copyTotal = exactSize;
+                            try (InputStream srcStream = in) {
+                                FsEntry written = fs.writeFile(node.entry, meta.name, srcStream, exactSize, new FileSystemReader.WriteProgress() {
+                                    @Override public void onProgress(long writtenBytes) {
+                                        copyDone = writtenBytes;
+                                        if (cancelRequested) throw new RuntimeException("CANCELLED");
+                                    }
+                                });
+                                lastName = written.name;
+                                totalBytes += exactSize;
+                            }
+                        } catch (RuntimeException re) {
+                            if ("CANCELLED".equals(re.getMessage())) throw new IOException("Copie annulée");
+                            throw re;
+                        } finally {
+                            if (tempFile != null) tempFile.delete();
+                        }
+                    }
+
+                    JSObject r = new JSObject();
+                    r.put("count", sources.size());
+                    r.put("name", sources.size() == 1 ? lastName : sources.size() + " fichiers");
+                    r.put("bytes", totalBytes);
+                    call.resolve(r);
+                } catch (Exception e) {
+                    call.reject("Échec d'envoi vers le support USB : " + e.getMessage());
+                } finally {
+                    copying = false;
+                }
+            }
+        }, "usb-write").start();
+    }
+
     @PluginMethod
     public void progress(PluginCall call) {
         JSObject r = new JSObject();
@@ -420,5 +662,10 @@ public class UsbDirectPlugin extends Plugin {
         }
         @Override public boolean resetRecovery() { return c.controlTransfer(0x21, 0xFF, 0, iface.getId(), null, 0, 2000) >= 0; }
         @Override public int maxPacket(boolean isIn) { return (isIn ? in : out).getMaxPacketSize(); }
+        @Override public int getMaxLun() {
+            byte[] b = new byte[1];
+            int r = c.controlTransfer(0xA1, 0xFE, 0, iface.getId(), b, 1, 1000);
+            return r == 1 ? (b[0] & 0x0F) : 0;
+        }
     }
 }

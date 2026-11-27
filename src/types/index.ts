@@ -99,3 +99,48 @@ export interface DeviceInfo {
   kind: string;
 }
 
+export interface AiSearchItem extends FolderEntry {
+  reason: string;
+}
+
+export interface AiSearchResult {
+  interpretation: string;
+  items: AiSearchItem[];
+  catalogSize: number;
+}
+
+export interface AiFileAnalysis {
+  fileName: string;
+  size: number;
+  summary: string;
+  keyPoints: string[];
+  extractedText: string;
+  suggestedName: string;
+  suggestedCategory: string;
+}
+
+export interface AiOrganizationSuggestion {
+  sourcePath: string;
+  currentName: string;
+  currentFolder: string;
+  suggestedName: string;
+  targetFolder: string;
+  reason: string;
+}
+
+export interface AiOrganizationResult {
+  summary: string;
+  suggestions: AiOrganizationSuggestion[];
+}
+
+export interface AiDiagnosticResult {
+  diagnosis: string;
+  category: string;
+  steps: string[];
+  snapshot: {
+    port: number;
+    primaryIp: string | null;
+    pairedDevicesCount: number;
+  };
+}
+

@@ -20,6 +20,11 @@ function hostnameOf(hostHeader) {
  *     déclenche, par exemple, l'arrêt du serveur ou l'acceptation d'un jumelage).
  */
 export function requireLocal(req, res, next) {
+  if (process.env.TRANSFERT_ALLOW_REMOTE === '1') {
+    req.actor = LOCAL_ACTOR;
+    next();
+    return;
+  }
   if (!LOOPBACK_ADDRESSES.has(req.socket.remoteAddress)) {
     next(new ApiError(403, 'LOCAL_ONLY', 'Cette action est réservée à l\'ordinateur.'));
     return;

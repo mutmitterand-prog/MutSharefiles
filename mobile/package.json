@@ -1,8 +1,8 @@
 {
   "name": "transfert-mobile",
-  "version": "1.0.14",
+  "version": "1.0.15",
   "private": true,
-  "description": "Application Android TRANSFERT avec navigation USB OTG via Android SAF",
+  "description": "Application Android TRANSFERT avec accès USB OTG direct (FAT32/exFAT/NTFS) et Android SAF",
   "dependencies": {
     "@capacitor/android": "^6.2.0",
     "@capacitor/cli": "^6.2.0",

@@ -37,14 +37,14 @@ Onglet **Fichiers** : ouvrez un dossier partagé, naviguez, et touchez **Téléc
 
 Voir `docs/ANDROID.md` pour l'intégration Capacitor, le sélecteur Android SAF et les permissions de stockage.
 
-## USB OTG (APK Android, version 1.0.14)
+## USB OTG (APK Android, version 1.0.15)
 
 L'écran de lancement propose deux boutons :
 
-- **Détecter le support (NTFS, exFAT, FAT32)** : lecture directe par l'API USB Host d'Android, avec pilotes intégrés FAT16/FAT32, exFAT et NTFS (tables MBR et GPT, secteurs 512 o et 4 Ko). Cela fonctionne même quand Android ne monte pas le volume (cas fréquent de NTFS). Android demande l'accès au support ; un disque dur peut mettre quelques secondes à démarrer. Ce mode est en lecture seule : on navigue et on copie les fichiers vers `Téléchargements/TRANSFERT-USB`, en flux (gros fichiers possibles, barre de progression).
-- **Choisir via Android (écriture possible)** : sélecteur Android (SAF). Permet aussi de copier un fichier du téléphone vers le support, mais uniquement si Android a lui-même monté le volume (FAT32 et exFAT en général ; NTFS selon le téléphone).
+- **Détecter le support (NTFS, exFAT, FAT32)** : accès direct par l'API USB Host d'Android, avec pilotes intégrés FAT16/FAT32, exFAT et NTFS (tables MBR et GPT, secteurs 512 o et 4 Ko). Cela fonctionne même quand Android ne monte pas le volume. Android demande l'accès au support ; un disque dur peut mettre quelques secondes à démarrer (`START STOP UNIT`). Lecture et copie vers `Téléchargements/TRANSFERT-USB` sur tous ces formats, et **écriture directe** (envoi de fichiers et création de dossiers) sur **FAT16/FAT32 et exFAT** ; les volumes **NTFS** restent en lecture seule en mode direct.
+- **Choisir via Android (SAF)** : sélecteur Android (SAF). Permet de naviguer, créer des dossiers et envoyer des fichiers dans le dossier courant, si Android a lui-même monté le volume.
 
-Limites : NTFS compressé ou chiffré (EFS) non lisible ; volumes BitLocker, ReFS et ext4 signalés mais non pris en charge ; l'écriture sur NTFS n'est pas disponible. Un disque dur sans alimentation propre (boîtier ou hub alimenté) ne démarre pas toujours sur le courant du téléphone.
+Limites : NTFS compressé ou chiffré (EFS) non lisible ; volumes BitLocker, ReFS et ext4 signalés mais non pris en charge ; l'écriture directe sur NTFS n'est pas disponible (utilisez SAF si Android monte le disque en écriture, ou exFAT/FAT32). Un disque dur sans alimentation propre (boîtier ou hub alimenté) ne démarre pas toujours sur le courant du téléphone.
 
 ## Réseau
 

@@ -21,6 +21,13 @@ import { deleteOutboxItem, listOutbox } from '../services/outboxService.js';
 import { listHistory } from '../services/historyService.js';
 import { getDiskSpace } from '../services/diskService.js';
 import { createUploadRouter } from './transferRoutes.js';
+import {
+  analyzeFileWithAi,
+  applyOrganizationSuggestion,
+  diagnoseTransferIssue,
+  smartSearchFiles,
+  suggestOrganization,
+} from '../services/aiService.js';
 import { PORT } from '../config.js';
 
 export function createLocalRouter({ onShutdown }) {
@@ -120,6 +127,38 @@ export function createLocalRouter({ onShutdown }) {
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.sendFile(file.filePath, (error) => { if (error && !res.headersSent) next(error); });
     } catch (error) { next(error); }
+  });
+
+  router.post('/ai/search', async (req, res) => {
+    const { rootId, query } = req.body ?? {};
+    res.json(await smartSearchFiles(String(rootId ?? ''), String(query ?? '')));
+  });
+
+  router.post('/ai/analyze-file', async (req, res) => {
+    const { rootId, path: filePath } = req.body ?? {};
+    res.json(await analyzeFileWithAi(String(rootId ?? ''), String(filePath ?? '')));
+  });
+
+  router.post('/ai/organize', async (req, res) => {
+    const { rootId, path: folderPath } = req.body ?? {};
+    res.json(await suggestOrganization(String(rootId ?? ''), String(folderPath ?? '')));
+  });
+
+  router.post('/ai/organize/apply', async (req, res) => {
+    const { rootId, sourcePath, targetFolder, suggestedName } = req.body ?? {};
+    res.json(
+      await applyOrganizationSuggestion(
+        String(rootId ?? ''),
+        String(sourcePath ?? ''),
+        String(targetFolder ?? ''),
+        String(suggestedName ?? ''),
+      ),
+    );
+  });
+
+  router.post('/ai/diagnose', async (req, res) => {
+    const { issue, context } = req.body ?? {};
+    res.json(await diagnoseTransferIssue(String(issue ?? ''), context));
   });
 
   router.get('/outbox', async (req, res) => {

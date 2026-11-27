@@ -216,35 +216,71 @@
   });
 
   // ---- USB OTG : deux modes natifs (Capacitor).
-  //  - « direct » : pilotes intégrés NTFS / exFAT / FAT32 (lecture), indépendants du montage Android ;
-  //  - « saf »    : sélecteur Android (Storage Access Framework), écriture possible si Android a monté le volume.
+  //  - « direct » : pilotes intégrés FAT16/FAT32 & exFAT (lecture + écriture) et NTFS (lecture), indépendants du montage Android ;
+  //  - « saf »    : sélecteur Android (Storage Access Framework), lecture/écriture si Android a monté le volume.
   var usbMode = null;
   var usbTreeUri = null;
   var usbCurrentUri = null;
   var usbStack = [];
+  var usbWritable = false;
+  var usbWriteNotice = '';
   var progressTimer = null;
   function usbPlugin() { return window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.UsbStorage; }
   function directPlugin() { return window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.UsbDirect; }
   function activePlugin() { return usbMode === 'direct' ? directPlugin() : usbPlugin(); }
   function usbStatus(message) { $('usb-status').textContent = message; }
   function formatBytes(bytes) {
-    if (!bytes) return 'Taille inconnue';
+    if (bytes === undefined || bytes === null || bytes < 0) return 'Taille inconnue';
+    if (bytes === 0) return '0 o';
     var units = ['o', 'Ko', 'Mo', 'Go', 'To'], i = 0, n = bytes;
     while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
     return n.toFixed(i ? 1 : 0) + ' ' + units[i];
   }
 
   function stopProgress() { if (progressTimer) { clearInterval(progressTimer); progressTimer = null; } }
-  function watchProgress(name) {
+  function watchProgress(fallbackName) {
     stopProgress();
     progressTimer = setInterval(async function () {
       try {
         var p = await directPlugin().progress();
         if (!p.copying) return;
+        var label = p.name || fallbackName || 'fichier';
         var pct = p.total ? ' (' + Math.floor(p.done * 100 / p.total) + ' %)' : '';
-        usbStatus('Copie de ' + name + ' : ' + formatBytes(p.done) + ' / ' + formatBytes(p.total) + pct);
+        var totalTxt = p.total ? ' / ' + formatBytes(p.total) : '';
+        usbStatus('Copie de ' + label + ' : ' + formatBytes(p.done) + totalTxt + pct);
       } catch (e) { /* ignoré */ }
     }, 600);
+  }
+
+  function resetUsbUi() {
+    usbMode = null;
+    usbTreeUri = null;
+    usbCurrentUri = null;
+    usbStack = [];
+    usbWritable = false;
+    usbWriteNotice = '';
+    $('usb-actions').hidden = true;
+    $('usb-mkdir-form').hidden = true;
+    $('usb-mkdir-name').value = '';
+    $('usb-devices').textContent = '';
+    $('usb-volumes').textContent = '';
+    $('usb-list').textContent = '';
+    $('usb-rw-note').hidden = true;
+  }
+
+  function updateWriteUi() {
+    $('usb-to-phone').hidden = !usbWritable;
+    $('usb-mkdir').hidden = !usbWritable;
+    if (!usbWritable) $('usb-mkdir-form').hidden = true;
+    $('usb-up').disabled = usbStack.length === 0;
+    var noteEl = $('usb-rw-note');
+    if (usbWriteNotice) {
+      noteEl.textContent = usbWriteNotice;
+      noteEl.hidden = false;
+    } else {
+      noteEl.textContent = '';
+      noteEl.hidden = true;
+    }
   }
 
   function renderUsb(items) {
@@ -253,7 +289,7 @@
       var li = document.createElement('li');
       var info = document.createElement('div'); info.className = 'name';
       var title = document.createElement('b'); title.textContent = (item.directory ? '📁 ' : '📄 ') + item.name;
-      var sub = document.createElement('small'); sub.textContent = item.directory ? 'Dossier' : formatBytes(item.size || 0);
+      var sub = document.createElement('small'); sub.textContent = item.directory ? 'Dossier' : formatBytes(item.size);
       info.appendChild(title); info.appendChild(sub); li.appendChild(info);
       var action = document.createElement('button');
       action.textContent = item.directory ? 'Ouvrir' : 'Copier vers téléphone';
@@ -287,10 +323,13 @@
     try {
       var current = usbCurrentUri || usbTreeUri;
       var result = await (usbMode === 'direct' ? plugin.list({ token: current }) : plugin.list({ uri: current }));
+      if (typeof result.writable === 'boolean') usbWritable = result.writable;
+      if (typeof result.writeNotice === 'string') usbWriteNotice = result.writeNotice;
       renderUsb(result.items || []);
       $('usb-actions').hidden = false;
-      $('usb-to-phone').hidden = usbMode === 'direct';
-      usbStatus((result.name || 'Support USB') + ' — ' + (result.items || []).length + ' élément(s)' + (usbMode === 'direct' ? ' (lecture directe, copie vers le téléphone).' : '.'));
+      updateWriteUi();
+      var modeLabel = usbWritable ? ' (lecture et écriture)' : ' (lecture seule)';
+      usbStatus((result.name || 'Support USB') + ' — ' + (result.items || []).length + ' élément(s)' + modeLabel + '.');
     } catch (e) { usbStatus('Impossible de lire ce dossier : ' + (e.message || e)); }
   }
 
@@ -300,23 +339,70 @@
       var li = document.createElement('li');
       var info = document.createElement('div'); info.className = 'name';
       var title = document.createElement('b'); title.textContent = v.title;
-      info.appendChild(title); li.appendChild(info);
+      var details = [];
+      details.push(v.writable ? 'Lecture et écriture' : 'Lecture seule');
+      if (typeof v.free === 'number' && v.free >= 0) details.push('Libre : ' + formatBytes(v.free));
+      var sub = document.createElement('small'); sub.textContent = details.join(' • ');
+      info.appendChild(title); info.appendChild(sub); li.appendChild(info);
       var open = document.createElement('button'); open.textContent = 'Ouvrir';
-      open.addEventListener('click', function () { selectVolume(v.index); });
+      open.addEventListener('click', function () { selectVolume(v); });
       li.appendChild(open); ul.appendChild(li);
     });
   }
 
-  async function selectVolume(index) {
-    usbTreeUri = 'v' + index; usbCurrentUri = usbTreeUri; usbStack = [];
+  async function selectVolume(v) {
+    usbTreeUri = 'v' + v.index;
+    usbCurrentUri = usbTreeUri;
+    usbStack = [];
+    usbWritable = !!v.writable;
+    usbWriteNotice = v.writeNotice || '';
     $('usb-volumes').textContent = '';
     await refreshUsb();
+  }
+
+  async function openDirectDevice(dev) {
+    var plugin = directPlugin();
+    if (!plugin) return;
+    $('usb-devices').textContent = '';
+    $('usb-volumes').textContent = '';
+    $('usb-actions').hidden = true;
+    usbStatus('Support « ' + dev.name + ' » détecté.' + (dev.permission ? ' Accès déjà autorisé par Android. Initialisation (jusqu’à 40 s pour un disque dur)…' : ' Acceptez la demande d’accès d’Android…'));
+    var poll = setInterval(async function () {
+      try { var st = await plugin.status(); if (st && st.phase) usbStatus('Support « ' + dev.name + ' » : ' + st.phase); } catch (e) { /* ignoré */ }
+    }, 700);
+    try {
+      var opened;
+      try { opened = await plugin.open({ id: dev.id }); } finally { clearInterval(poll); }
+      usbMode = 'direct';
+      if (!opened.volumes || !opened.volumes.length) {
+        usbStatus('Support détecté (' + formatBytes(opened.capacity || 0) + ') mais aucun volume lisible. ' + (opened.notes || []).join(' '));
+        return;
+      }
+      if (opened.volumes.length === 1) await selectVolume(opened.volumes[0]);
+      else { usbStatus('Plusieurs volumes trouvés : choisissez-en un.'); renderVolumes(opened.volumes); }
+    } catch (e) {
+      usbStatus('Erreur : ' + (e.message || e));
+    }
+  }
+
+  function renderDevices(devices) {
+    var ul = $('usb-devices'); ul.textContent = '';
+    devices.forEach(function (dev) {
+      var li = document.createElement('li');
+      var info = document.createElement('div'); info.className = 'name';
+      var title = document.createElement('b'); title.textContent = dev.name;
+      var sub = document.createElement('small'); sub.textContent = dev.permission ? 'Accès autorisé' : 'Autorisation requise';
+      info.appendChild(title); info.appendChild(sub); li.appendChild(info);
+      var open = document.createElement('button'); open.textContent = 'Connecter';
+      open.addEventListener('click', function () { openDirectDevice(dev); });
+      li.appendChild(open); ul.appendChild(li);
+    });
   }
 
   $('usb-direct').addEventListener('click', async function () {
     var plugin = directPlugin();
     if (!plugin) { usbStatus('Fonction disponible uniquement dans l’APK Android avec OTG.'); return; }
-    $('usb-actions').hidden = true; $('usb-volumes').textContent = '';
+    resetUsbUi();
     try {
       usbStatus('Recherche du support USB…');
       var scan = await plugin.scan();
@@ -325,20 +411,8 @@
         usbStatus('Aucun support USB détecté.' + other + ' Vérifiez l’adaptateur OTG et le câble de données. Un disque dur a souvent besoin d’une alimentation propre (boîtier alimenté ou hub USB alimenté) : le téléphone ne fournit pas assez de courant. Essayez un autre port ou câble, puis réessayez.');
         return;
       }
-      var dev = scan.devices[0];
-      usbStatus('Support « ' + dev.name + ' » détecté.' + (dev.permission ? ' Accès déjà autorisé par Android. Initialisation (jusqu’à 40 s pour un disque dur)…' : ' Acceptez la demande d’accès d’Android…'));
-      var poll = setInterval(async function () {
-        try { var st = await plugin.status(); if (st && st.phase) usbStatus('Support « ' + dev.name + ' » : ' + st.phase); } catch (e) { /* ignoré */ }
-      }, 700);
-      var opened;
-      try { opened = await plugin.open({ id: dev.id }); } finally { clearInterval(poll); }
-      usbMode = 'direct';
-      if (!opened.volumes || !opened.volumes.length) {
-        usbStatus('Support détecté (' + formatBytes(opened.capacity || 0) + ') mais aucun volume lisible. ' + (opened.notes || []).join(' '));
-        return;
-      }
-      if (opened.volumes.length === 1) await selectVolume(opened.volumes[0].index);
-      else { usbStatus('Plusieurs volumes trouvés : choisissez-en un.'); renderVolumes(opened.volumes); }
+      if (scan.devices.length === 1) await openDirectDevice(scan.devices[0]);
+      else { usbStatus('Plusieurs supports USB détectés : choisissez-en un.'); renderDevices(scan.devices); }
     } catch (e) { usbStatus('Erreur : ' + (e.message || e)); }
   });
 
@@ -348,24 +422,76 @@
     try {
       usbStatus('Sélectionnez la clé USB ou le dossier du disque dans le sélecteur Android…');
       var result = await plugin.pickUsb();
+      resetUsbUi();
       usbMode = 'saf';
       usbTreeUri = result.uri; usbCurrentUri = result.uri; usbStack = [];
-      $('usb-volumes').textContent = '';
       await refreshUsb();
     } catch (e) { usbStatus('Sélection annulée ou impossible : ' + (e.message || e) + ' — si votre disque n’apparaît pas dans le sélecteur, utilisez « Détecter le support ».'); }
   });
+
   $('usb-up').addEventListener('click', async function () {
     if (usbStack.length) { usbCurrentUri = usbStack.pop(); await refreshUsb(); }
-    else { usbCurrentUri = usbTreeUri; await refreshUsb(); }
+    else if (usbCurrentUri !== usbTreeUri) { usbCurrentUri = usbTreeUri; await refreshUsb(); }
   });
-  $('usb-to-phone').addEventListener('click', async function () {
-    var plugin = usbPlugin(); if (!plugin || !usbTreeUri || usbMode !== 'saf') return;
+
+  $('usb-mkdir').addEventListener('click', function () {
+    if (!usbWritable) return;
+    $('usb-mkdir-form').hidden = false;
+    $('usb-mkdir-name').value = '';
+    $('usb-mkdir-name').focus();
+  });
+
+  $('usb-mkdir-cancel').addEventListener('click', function () {
+    $('usb-mkdir-form').hidden = true;
+    $('usb-mkdir-name').value = '';
+  });
+
+  $('usb-mkdir-form').addEventListener('submit', async function (event) {
+    event.preventDefault();
+    var plugin = activePlugin();
+    var folderName = ($('usb-mkdir-name').value || '').trim();
+    if (!plugin || !folderName) return;
+    var current = usbCurrentUri || usbTreeUri;
     try {
-      usbStatus('Choisissez un fichier sur le téléphone…');
-      var result = await plugin.copyFromPhone({ treeUri: usbTreeUri });
-      usbStatus('Copie terminée sur le support USB : ' + result.name);
+      usbStatus('Création du dossier « ' + folderName + ' »…');
+      var res = usbMode === 'direct'
+        ? await plugin.createDirectory({ token: current, name: folderName })
+        : await plugin.createDirectory({ uri: current, name: folderName });
+      $('usb-mkdir-form').hidden = true;
+      $('usb-mkdir-name').value = '';
       await refreshUsb();
+      usbStatus('Dossier créé : ' + (res.name || folderName));
+    } catch (e) {
+      usbStatus('Création impossible : ' + (e.message || e));
+    }
+  });
+
+  $('usb-to-phone').addEventListener('click', async function () {
+    var plugin = activePlugin();
+    var current = usbCurrentUri || usbTreeUri;
+    if (!plugin || !current || !usbWritable) return;
+    try {
+      usbStatus('Choisissez un ou plusieurs fichiers sur le téléphone…');
+      var result;
+      if (usbMode === 'direct') {
+        watchProgress('envoi vers USB');
+        try { result = await plugin.copyFromPhone({ token: current }); } finally { stopProgress(); }
+      } else {
+        result = await plugin.copyFromPhone({ uri: current, treeUri: usbTreeUri });
+      }
+      await refreshUsb();
+      var sizeTxt = typeof result.bytes === 'number' && result.bytes > 0 ? ' (' + formatBytes(result.bytes) + ')' : '';
+      usbStatus('Envoi terminé vers le support USB : ' + (result.name || 'fichier') + sizeTxt + '.');
     } catch (e) { usbStatus('Copie non effectuée : ' + (e.message || e)); }
+  });
+
+  $('usb-eject').addEventListener('click', async function () {
+    stopProgress();
+    if (usbMode === 'direct' && directPlugin()) {
+      try { await directPlugin().close(); } catch (e) { /* ignoré */ }
+    }
+    resetUsbUi();
+    usbStatus('Support USB déconnecté.');
   });
 
   renderList();

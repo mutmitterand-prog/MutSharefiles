@@ -7,4 +7,5 @@ public interface BulkTransport {
     void clearHalt(boolean in);
     boolean resetRecovery();
     int maxPacket(boolean in);
+    default int getMaxLun() { return 0; }
 }

@@ -1,4 +1,6 @@
-import { ArrowRight, ArrowLeftRight, FolderOpen, Monitor } from 'lucide-react';
+import { useState } from 'react';
+import { ArrowLeftRight, ArrowRight, FolderOpen, Monitor, Stethoscope } from 'lucide-react';
+import { AiDiagnosticModal } from '@/components/AiModals';
 import { Badge, Button, Card, EmptyState, PageHeader } from '@/components/ui';
 import { usePolling } from '@/hooks/usePolling';
 import { apiRequest, formatBytes, formatDate } from '@/services/api';
@@ -12,6 +14,7 @@ interface Props {
 
 export default function PhoneHomePage({ token, computerName, onNavigate }: Props) {
   const history = usePolling(() => apiRequest<{ items: HistoryEntry[] }>('/api/device/history', { token }), 5000, [token]);
+  const [showDiagnostic, setShowDiagnostic] = useState(false);
   const items = history.data?.items ?? [];
 
   return (
@@ -68,8 +71,24 @@ export default function PhoneHomePage({ token, computerName, onNavigate }: Props
             </ul>
           )}
         </Card>
-        <Button variant="ghost" className="w-full" onClick={() => history.refresh()}>Actualiser</Button>
+
+        <div className="grid grid-cols-2 gap-3">
+          <Button variant="ghost" className="w-full" onClick={() => history.refresh()}>
+            Actualiser
+          </Button>
+          <Button variant="secondary" className="w-full" onClick={() => setShowDiagnostic(true)}>
+            <Stethoscope size={16} /> Diagnostic IA
+          </Button>
+        </div>
       </div>
+
+      {showDiagnostic && (
+        <AiDiagnosticModal
+          token={token}
+          context={{ computerName }}
+          onClose={() => setShowDiagnostic(false)}
+        />
+      )}
     </>
   );
 }

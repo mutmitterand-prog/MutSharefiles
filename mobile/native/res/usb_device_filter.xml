@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Supports de stockage USB (classe 8, SCSI, Bulk-Only) -->
+    <!-- Supports de stockage USB (classe 8 : Bulk-Only SCSI, SFF-8070i, ATAPI, etc.) -->
     <usb-device class="8" subclass="6" protocol="80" />
+    <usb-device class="8" protocol="80" />
+    <usb-device class="8" />
 </resources>
