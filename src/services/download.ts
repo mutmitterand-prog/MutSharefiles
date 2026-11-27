@@ -1,5 +1,10 @@
 import { createSHA256 } from 'hash-wasm';
 import { ApiError, apiRequest } from './api';
+import {
+  patchGlobalTransfer,
+  removeGlobalTransfer,
+  upsertGlobalTransfer,
+} from './transferTracker';
 
 interface Ticket {
   url: string;
@@ -82,12 +87,24 @@ export async function downloadToDevice(
     return 'native';
   }
 
+  const transferId = `download-${crypto.randomUUID()}`;
+  upsertGlobalTransfer({
+    id: transferId,
+    direction: 'download',
+    fileName: ticket.fileName,
+    transferred: 0,
+    total: expected.size,
+    speed: 0,
+    status: 'active',
+  });
+
   const hasher = await createSHA256();
   hasher.init();
   let received = 0;
   let retries = 0;
   let smoothedSpeed = 0;
   let lastTick = performance.now();
+  let lastGlobalTick = 0;
   let lastBytes = 0;
 
   const discard = async () => {
@@ -103,6 +120,12 @@ export async function downloadToDevice(
       }
       if (control.paused) {
         onProgress(received, expected.size, 0);
+        patchGlobalTransfer(transferId, {
+          transferred: received,
+          total: expected.size,
+          speed: 0,
+          status: 'paused',
+        });
         await wait(250);
         continue;
       }
@@ -153,6 +176,15 @@ export async function downloadToDevice(
             lastTick = now;
             lastBytes = received;
           }
+          if (now - lastGlobalTick >= 120 || received >= expected.size) {
+            lastGlobalTick = now;
+            patchGlobalTransfer(transferId, {
+              transferred: received,
+              total: expected.size,
+              speed: smoothedSpeed,
+              status: 'active',
+            });
+          }
           onProgress(received, expected.size, smoothedSpeed);
         }
       } catch (error) {
@@ -191,5 +223,7 @@ export async function downloadToDevice(
   } catch (error) {
     await discard();
     throw error;
+  } finally {
+    removeGlobalTransfer(transferId);
   }
 }

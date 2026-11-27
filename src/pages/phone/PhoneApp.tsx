@@ -79,6 +79,7 @@ export default function PhoneApp() {
       onSelect={setPage}
       theme={theme}
       onToggleTheme={toggleTheme}
+      onOpenTransfer={page !== 'transfer' ? () => setPage('transfer') : undefined}
     >
       {page === 'home' && <PhoneHomePage token={session.token} computerName={session.computerName} onNavigate={setPage} />}
       {page === 'transfer' && <PhoneTransferPage token={session.token} />}

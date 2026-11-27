@@ -47,6 +47,7 @@ export default function PcApp() {
         onSelect={setPage}
         theme={theme}
         onToggleTheme={toggleTheme}
+        onOpenTransfer={page !== 'transfer' ? () => setPage('transfer') : undefined}
       >
         {page === 'home' && <PcHomePage onNavigate={() => setPage('history')} />}
         {page === 'transfer' && <PcTransferPage />}

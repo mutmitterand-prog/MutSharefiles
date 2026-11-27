@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import type { LucideIcon } from 'lucide-react';
 import { Moon, Sun } from 'lucide-react';
+import { GlobalTransferIndicator } from '@/components/GlobalTransferIndicator';
 
 export interface NavItem<T extends string> {
   id: T;
@@ -17,6 +18,7 @@ interface AppShellProps<T extends string> {
   theme: 'dark' | 'light';
   onToggleTheme: () => void;
   headerRight?: ReactNode;
+  onOpenTransfer?: () => void;
   children: ReactNode;
 }
 
@@ -29,6 +31,7 @@ export function AppShell<T extends string>({
   theme,
   onToggleTheme,
   headerRight,
+  onOpenTransfer,
   children,
 }: AppShellProps<T>) {
   return (
@@ -51,18 +54,21 @@ export function AppShell<T extends string>({
       </aside>
 
       <div className="flex min-h-screen min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-slate-200 bg-white/90 px-4 py-3 backdrop-blur dark:border-slate-800 dark:bg-slate-900/90 md:hidden">
-          <div className="flex items-center gap-2">
-            <div className="rounded-lg bg-teal-600 p-1.5 text-white">
-              <BrandIcon size={16} />
+        <div className="sticky top-0 z-20">
+          <header className="flex items-center justify-between gap-3 border-b border-slate-200 bg-white/90 px-4 py-3 backdrop-blur dark:border-slate-800 dark:bg-slate-900/90 md:hidden">
+            <div className="flex items-center gap-2">
+              <div className="rounded-lg bg-teal-600 p-1.5 text-white">
+                <BrandIcon size={16} />
+              </div>
+              <span className="font-semibold">{brandName}</span>
             </div>
-            <span className="font-semibold">{brandName}</span>
-          </div>
-          <div className="flex items-center gap-2">
-            {headerRight}
-            <ThemeButton theme={theme} onToggle={onToggleTheme} />
-          </div>
-        </header>
+            <div className="flex items-center gap-2">
+              {headerRight}
+              <ThemeButton theme={theme} onToggle={onToggleTheme} />
+            </div>
+          </header>
+          <GlobalTransferIndicator onOpenTransfer={onOpenTransfer} />
+        </div>
 
         <main className="flex-1 px-4 pb-28 pt-6 sm:px-6 md:px-10 md:pb-10 md:pt-10">
           <div className="mx-auto w-full max-w-5xl">{children}</div>
