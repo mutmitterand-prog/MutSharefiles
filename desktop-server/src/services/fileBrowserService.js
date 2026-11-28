@@ -67,6 +67,59 @@ export async function resolveFileInFolder(rootId, relativePath) {
   return { filePath, name: path.basename(filePath), size: stats.size };
 }
 
+/** Liste récursive bornée des fichiers d'un dossier pour le téléchargement complet vers un appareil. */
+export async function listFolderTree(rootId, relativePath = '', maxFiles = MAX_ENTRIES) {
+  const folder = await findSharedFolder(rootId);
+  const dirPath = await resolveExistingInside(folder.path, relativePath);
+  const baseRelative = normalizeRelativePath(relativePath);
+  let stats;
+  try {
+    stats = await fs.lstat(dirPath);
+  } catch {
+    throw new ApiError(404, 'FOLDER_NOT_FOUND', 'Ce dossier n\'existe plus.');
+  }
+  if (!stats.isDirectory()) {
+    throw new ApiError(400, 'NOT_A_FOLDER', 'Ce chemin n\'est pas un dossier.');
+  }
+
+  const folderName = sanitizeFileName(baseRelative ? path.posix.basename(baseRelative) : folder.label || 'Dossier');
+  const files = [];
+  let totalBytes = 0;
+
+  const walk = async (absDir, fullRel, innerRel) => {
+    if (files.length >= maxFiles) return;
+    const dirents = await fs.readdir(absDir, { withFileTypes: true }).catch(() => []);
+    for (const entry of dirents) {
+      if (files.length >= maxFiles) break;
+      if (entry.isSymbolicLink()) continue;
+      const absChild = path.join(absDir, entry.name);
+      const childStats = await fs.lstat(absChild).catch(() => null);
+      if (!childStats || childStats.isSymbolicLink()) continue;
+      const childFullRel = fullRel ? `${fullRel}/${entry.name}` : entry.name;
+      if (childStats.isDirectory()) {
+        const childInnerRel = innerRel ? `${innerRel}/${entry.name}` : entry.name;
+        await walk(absChild, childFullRel, childInnerRel);
+      } else if (childStats.isFile()) {
+        files.push({
+          path: childFullRel,
+          relativeDir: innerRel,
+          name: entry.name,
+          size: childStats.size,
+        });
+        totalBytes += childStats.size;
+      }
+    }
+  };
+
+  await walk(dirPath, baseRelative, '');
+  return {
+    folderName,
+    files,
+    totalBytes,
+    truncated: files.length >= maxFiles,
+  };
+}
+
 /** Recherche récursive bornée, sans suivre les liens symboliques. */
 export async function searchFiles(rootId, query, maxResults = 500) {
   const folder = await findSharedFolder(rootId);

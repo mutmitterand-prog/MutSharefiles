@@ -27,4 +27,12 @@ public interface FileSystemReader {
     default FsEntry createDirectory(FsEntry dir, String name) throws IOException {
         throw new IOException(writeNotice());
     }
+
+    default void deleteEntry(FsEntry dir, FsEntry entry) throws IOException {
+        throw new IOException(writeNotice());
+    }
+
+    default FsEntry renameEntry(FsEntry dir, FsEntry entry, String newName) throws IOException {
+        throw new IOException(writeNotice());
+    }
 }

@@ -564,4 +564,118 @@ public final class FatFs implements FileSystemReader, ChainReader.Fat {
         put16le(e, 26, (int) (cluster & 0xFFFF));
         return e;
     }
+
+    private void freeFatChain(long firstCluster) throws IOException {
+        if (!valid(firstCluster)) return;
+        List<Long> chain = dirClusterChain(firstCluster);
+        for (long c : chain) {
+            writeFatEntry(c, 0L);
+        }
+        updateFsInfo(chain.size());
+    }
+
+    private void markDirSlotsDeleted(FsEntry dir, int startSlot, int endSlotInclusive) throws IOException {
+        List<Long> chain = (!fat32 && dir.id == 0) ? null : dirClusterChain(dir.id);
+        for (int slot = startSlot; slot <= endSlotInclusive; slot++) {
+            long pos;
+            if (chain == null) {
+                pos = rootDirStart + (long) slot * 32;
+            } else {
+                int cIdx = (int) (((long) slot * 32) / clusterBytes);
+                int inCl = (int) (((long) slot * 32) % clusterBytes);
+                if (cIdx >= chain.size()) break;
+                pos = offset(chain.get(cIdx)) + inCl;
+            }
+            src.write(pos, new byte[]{(byte) 0xE5}, 0, 1);
+        }
+    }
+
+    private int[] findDirEntrySlots(byte[] d, String targetName) {
+        char[] lfn = null;
+        int lfnSeqs = 0;
+        int lfnStartSlot = -1;
+        for (int o = 0; o + 32 <= d.length; o += 32) {
+            int slot = o / 32;
+            int first = d[o] & 0xff;
+            if (first == 0x00) break;
+            if (first == 0xE5) { lfn = null; lfnStartSlot = -1; continue; }
+            int attr = d[o + 11] & 0xff;
+            if (attr == 0x0F) {
+                int seq = first & 0x1F;
+                if ((first & 0x40) != 0) {
+                    lfnSeqs = seq;
+                    lfn = new char[Math.max(1, seq) * 13];
+                    Arrays.fill(lfn, '\uffff');
+                    lfnStartSlot = slot;
+                }
+                if (lfn == null || seq < 1 || seq > lfnSeqs) { lfn = null; lfnStartSlot = -1; continue; }
+                int base = (seq - 1) * 13;
+                int k = 0;
+                for (int i = 1; i < 11; i += 2) lfn[base + k++] = (char) Le.u16(d, o + i);
+                for (int i = 14; i < 26; i += 2) lfn[base + k++] = (char) Le.u16(d, o + i);
+                for (int i = 28; i < 32; i += 2) lfn[base + k++] = (char) Le.u16(d, o + i);
+                continue;
+            }
+            if ((attr & 0x08) != 0) { lfn = null; lfnStartSlot = -1; continue; }
+            String name;
+            if (lfn != null) {
+                int n = 0;
+                while (n < lfn.length && lfn[n] != 0 && lfn[n] != '\uffff') n++;
+                name = new String(lfn, 0, n);
+            } else {
+                byte[] b = new byte[11];
+                System.arraycopy(d, o, b, 0, 11);
+                if ((b[0] & 0xff) == 0x05) b[0] = (byte) 0xE5;
+                String base = new String(b, 0, 8, StandardCharsets.ISO_8859_1).trim();
+                String ext = new String(b, 8, 3, StandardCharsets.ISO_8859_1).trim();
+                int caseFlags = d[o + 12] & 0xff;
+                if ((caseFlags & 0x08) != 0) base = base.toLowerCase();
+                if ((caseFlags & 0x10) != 0) ext = ext.toLowerCase();
+                name = ext.isEmpty() ? base : base + "." + ext;
+            }
+            int spanStart = (lfn != null && lfnStartSlot >= 0) ? lfnStartSlot : slot;
+            lfn = null;
+            lfnStartSlot = -1;
+            if (name.equals(targetName)) return new int[]{spanStart, slot};
+        }
+        return null;
+    }
+
+    @Override public synchronized void deleteEntry(FsEntry dir, FsEntry entry) throws IOException {
+        if (!canWrite()) throw new IOException(writeNotice());
+        if (!dir.directory) throw new IOException("Le parent n'est pas un dossier.");
+        if (entry.name.equals(".") || entry.name.equals("..")) throw new IOException("Suppression interdite.");
+        if (entry.directory) {
+            for (FsEntry child : list(entry)) {
+                deleteEntry(entry, child);
+            }
+        }
+        byte[] d = readDir(dir.id);
+        int[] span = findDirEntrySlots(d, entry.name);
+        if (span == null) throw new IOException("Élément introuvable : " + entry.name);
+        markDirSlotsDeleted(dir, span[0], span[1]);
+        freeFatChain(entry.id);
+        src.flush();
+    }
+
+    @Override public synchronized FsEntry renameEntry(FsEntry dir, FsEntry entry, String rawName) throws IOException {
+        if (!canWrite()) throw new IOException(writeNotice());
+        if (!dir.directory) throw new IOException("Le parent n'est pas un dossier.");
+        String clean = sanitizeName(rawName);
+        if (clean.equals(entry.name)) return entry;
+        for (FsEntry other : list(dir)) {
+            if (!other.name.equals(entry.name) && other.name.equalsIgnoreCase(clean)) {
+                throw new IOException("Un élément nommé « " + clean + " » existe déjà.");
+            }
+        }
+        byte[] d = readDir(dir.id);
+        int[] span = findDirEntrySlots(d, entry.name);
+        if (span == null) throw new IOException("Élément introuvable : " + entry.name);
+        markDirSlotsDeleted(dir, span[0], span[1]);
+        Set<String> usedShortNames = collectShortNames(readDir(dir.id));
+        byte[] newEntries = buildDirEntries(clean, entry.directory ? 0x10 : 0x20, entry.id, entry.directory ? 0 : entry.size, usedShortNames);
+        insertDirEntries(dir, newEntries);
+        src.flush();
+        return new FsEntry(clean, entry.directory, entry.size, entry.id, entry.aux, entry.flags);
+    }
 }

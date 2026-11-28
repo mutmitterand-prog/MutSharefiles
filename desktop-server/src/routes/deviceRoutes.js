@@ -4,16 +4,22 @@ import { getCachedSha256 } from '../services/hashCache.js';
 import { requireDevice } from '../middleware/auth.js';
 import { removeDevice } from '../services/deviceService.js';
 import { getSettings, getSharedFolders } from '../services/settingsService.js';
-import { listFolder, resolveFileInFolder } from '../services/fileBrowserService.js';
+import { listFolder, listFolderTree, resolveFileInFolder } from '../services/fileBrowserService.js';
 import { createDownloadTicket } from '../services/downloadTicketService.js';
 import { getOutboxItem, listOutbox } from '../services/outboxService.js';
 import { listHistory } from '../services/historyService.js';
+import { attachSseStream } from '../services/realtimeService.js';
+import { mimeTypeForFile } from './downloadRoutes.js';
 import { analyzeFileWithAi, diagnoseTransferIssue, smartSearchFiles } from '../services/aiService.js';
 import { createUploadRouter } from './transferRoutes.js';
 
 export function createDeviceRouter() {
   const router = Router();
   router.use(requireDevice);
+
+  router.get('/events', (req, res) => {
+    attachSseStream(req, res, { scope: 'device', deviceId: req.actor.id });
+  });
 
   router.get('/ping', async (req, res) => {
     const settings = await getSettings();
@@ -33,6 +39,11 @@ export function createDeviceRouter() {
   router.get('/files', async (req, res) => {
     const listing = await listFolder(String(req.query.root ?? ''), String(req.query.path ?? ''));
     res.json(listing);
+  });
+
+  router.get('/files/tree', async (req, res) => {
+    const tree = await listFolderTree(String(req.query.root ?? ''), String(req.query.path ?? ''));
+    res.json(tree);
   });
 
   router.post('/ai/search', async (req, res) => {
@@ -96,6 +107,35 @@ export function createDeviceRouter() {
       fileName: payload.fileName,
       size: payload.size,
       sha256: payload.sha256,
+      expiresAt: ticket.expiresAt,
+    });
+  });
+
+  router.post('/previews', async (req, res) => {
+    const body = req.body ?? {};
+    let payload;
+    if (body.source === 'outbox') {
+      const item = await getOutboxItem(String(body.id ?? ''));
+      payload = { filePath: item.filePath, fileName: item.name, size: item.size };
+    } else if (body.source === 'folder') {
+      const file = await resolveFileInFolder(String(body.root ?? ''), String(body.path ?? ''));
+      payload = { filePath: file.filePath, fileName: file.name, size: file.size };
+    } else {
+      throw new ApiError(400, 'INVALID_SOURCE', 'Source d\'aperçu inconnue.');
+    }
+    const mimeType = mimeTypeForFile(payload.fileName);
+    const ticket = createDownloadTicket({
+      ...payload,
+      mode: 'preview',
+      mimeType,
+      deviceId: req.actor.id,
+      deviceName: req.actor.name,
+    });
+    res.status(201).json({
+      url: `/api/preview/${ticket.token}`,
+      fileName: payload.fileName,
+      size: payload.size,
+      mimeType,
       expiresAt: ticket.expiresAt,
     });
   });

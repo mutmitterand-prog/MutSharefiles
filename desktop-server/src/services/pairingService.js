@@ -11,6 +11,7 @@ import { logger } from '../logger.js';
 import { ApiError } from '../security/ApiError.js';
 import { generateId, generateToken, hashToken, tokensMatch } from '../security/tokens.js';
 import { createDevice, publicDevice } from './deviceService.js';
+import { emitLocalEvent } from './realtimeService.js';
 
 let currentPairing = null;
 const requests = new Map();
@@ -87,6 +88,12 @@ export function createPairingRequest({ token, deviceName, ip }) {
   };
   requests.set(request.id, request);
   logger.info('Demande de jumelage reçue', { ip, deviceName: name });
+  emitLocalEvent('pairing:request', {
+    id: request.id,
+    deviceName: request.deviceName,
+    ip: request.ip,
+    createdAt: new Date(request.createdAt).toISOString(),
+  });
   return { id: request.id };
 }
 
@@ -112,6 +119,7 @@ export async function decidePairingRequest(id, accept) {
   if (!accept) {
     request.status = 'rejected';
     logger.info('Jumelage refusé par l\'utilisateur', { deviceName: request.deviceName });
+    emitLocalEvent('pairing:decided', { id, accept: false });
     return;
   }
   request.status = 'accepted';
@@ -120,6 +128,7 @@ export async function decidePairingRequest(id, accept) {
     request.device = device;
     request.deviceToken = token;
     logger.info('Appareil jumelé', { deviceName: request.deviceName, deviceId: device.id });
+    emitLocalEvent('pairing:decided', { id, accept: true, deviceId: device.id });
   } catch (error) {
     request.status = 'pending';
     throw error;

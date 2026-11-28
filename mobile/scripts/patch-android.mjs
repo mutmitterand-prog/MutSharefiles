@@ -25,6 +25,9 @@ const wantedManifestLines = [
   ['android.permission.WRITE_EXTERNAL_STORAGE', '<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />'],
   ['android.permission.ACCESS_NETWORK_STATE', '<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />'],
   ['android.permission.ACCESS_WIFI_STATE', '<uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />'],
+  ['android.permission.FOREGROUND_SERVICE', '<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />'],
+  ['android.permission.FOREGROUND_SERVICE_DATA_SYNC', '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />'],
+  ['android.permission.POST_NOTIFICATIONS', '<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />'],
   ['android.hardware.camera', '<uses-feature android:name="android.hardware.camera" android:required="false" />'],
   ['android.hardware.usb.host', '<uses-feature android:name="android.hardware.usb.host" android:required="false" />'],
 ];
@@ -58,6 +61,36 @@ if (!manifest.includes('android:scheme="transfert"')) {
     'transfert deep link intent-filter',
   );
 }
+if (!manifest.includes('android.intent.action.SEND')) {
+  manifest = mustReplace(
+    manifest,
+    '</activity>',
+    `    <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>`,
+    'share intent-filters',
+  );
+}
+if (!manifest.includes('.UsbTransferService')) {
+  manifest = mustReplace(
+    manifest,
+    '</application>',
+    `    <service
+            android:name=".UsbTransferService"
+            android:foregroundServiceType="dataSync"
+            android:exported="false" />
+    </application>`,
+    'usb foreground service',
+  );
+}
 if (!manifest.includes('transfert.files')) {
   manifest = mustReplace(
     manifest,
@@ -80,21 +113,30 @@ if (!manifest.includes('usesCleartextTraffic')) {
 }
 fs.writeFileSync(manifestPath, manifest);
 
-// --- MainActivity.java : les téléchargements du WebView passent par le gestionnaire de téléchargement d'Android
+// --- MainActivity.java : téléchargements WebView, liens transfert:// et réception Share Sheet Android
 fs.mkdirSync(javaDir, { recursive: true });
 fs.writeFileSync(
   path.join(javaDir, 'MainActivity.java'),
   `package com.transfert.app;
 
 import android.app.DownloadManager;
+import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
+import android.database.Cursor;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Environment;
+import android.provider.OpenableColumns;
 import android.webkit.URLUtil;
 import android.widget.Toast;
 import com.getcapacitor.BridgeActivity;
-import java.net.InetAddress;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 
 public class MainActivity extends BridgeActivity {
     private static boolean isAllowedLocalHttpUrl(String raw) {
@@ -121,8 +163,101 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    private static String safeShareName(String name) {
+        String n = (name == null ? "fichier-partage" : name).replaceAll("[\\\\\\\\/:*?\\"<>|\\\\p{Cntrl}]", "_").trim();
+        if (n.isEmpty() || n.equals(".") || n.equals("..")) n = "fichier-partage";
+        return n.length() > 160 ? n.substring(0, 160) : n;
+    }
+
+    private static File uniqueShareFile(File dir, String name) {
+        File f = new File(dir, name);
+        int dot = name.lastIndexOf('.');
+        String base = dot > 0 ? name.substring(0, dot) : name;
+        String ext = dot > 0 ? name.substring(dot) : "";
+        for (int k = 1; f.exists(); k++) f = new File(dir, base + " (" + k + ")" + ext);
+        return f;
+    }
+
+    private void stageSharedIntent(Intent intent) {
+        String action = intent.getAction();
+        final List<Uri> uris = new ArrayList<>();
+        if (Intent.ACTION_SEND.equals(action)) {
+            Uri stream = Build.VERSION.SDK_INT >= 33
+                ? intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri.class)
+                : intent.getParcelableExtra(Intent.EXTRA_STREAM);
+            if (stream != null) uris.add(stream);
+        } else if (Intent.ACTION_SEND_MULTIPLE.equals(action)) {
+            ArrayList<Uri> list = Build.VERSION.SDK_INT >= 33
+                ? intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri.class)
+                : intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+            if (list != null) uris.addAll(list);
+        }
+        if (uris.isEmpty() && intent.getClipData() != null) {
+            android.content.ClipData clip = intent.getClipData();
+            for (int i = 0; i < clip.getItemCount(); i++) {
+                Uri u = clip.getItemAt(i).getUri();
+                if (u != null) uris.add(u);
+            }
+        }
+        final String sharedText = intent.getStringExtra(Intent.EXTRA_TEXT);
+        setIntent(new Intent(Intent.ACTION_MAIN));
+        if (uris.isEmpty() && (sharedText == null || sharedText.isEmpty())) return;
+
+        new Thread(() -> {
+            File dir = new File(getCacheDir(), "shared-incoming");
+            if (dir.exists()) {
+                File[] old = dir.listFiles();
+                if (old != null) { for (File f : old) f.delete(); }
+            } else {
+                dir.mkdirs();
+            }
+            ContentResolver cr = getContentResolver();
+            int staged = 0;
+            for (Uri u : uris) {
+                String name = "fichier-partage";
+                try (Cursor c = cr.query(u, null, null, null, null)) {
+                    if (c != null && c.moveToFirst()) {
+                        int i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                        if (i >= 0 && !c.isNull(i)) name = c.getString(i);
+                    }
+                } catch (Exception ignored) { /* ignoré */ }
+                File outFile = uniqueShareFile(dir, safeShareName(name));
+                try (InputStream in = cr.openInputStream(u); FileOutputStream out = new FileOutputStream(outFile)) {
+                    if (in == null) continue;
+                    byte[] buf = new byte[256 * 1024];
+                    int n;
+                    while ((n = in.read(buf)) >= 0) out.write(buf, 0, n);
+                    out.flush();
+                    staged++;
+                } catch (Exception ignored) {
+                    outFile.delete();
+                }
+            }
+            if (staged == 0 && sharedText != null && !sharedText.isEmpty()) {
+                File txtFile = uniqueShareFile(dir, "note-partagee.txt");
+                try (FileOutputStream out = new FileOutputStream(txtFile)) {
+                    out.write(sharedText.getBytes(StandardCharsets.UTF_8));
+                    staged++;
+                } catch (Exception ignored) {
+                    txtFile.delete();
+                }
+            }
+            if (staged > 0 && getBridge() != null && getBridge().getWebView() != null) {
+                String baseUrl = getBridge().getLocalUrl();
+                if (baseUrl == null || baseUrl.isEmpty()) baseUrl = "https://localhost";
+                final String shareUrl = baseUrl + "/index.html?action=share";
+                getBridge().getWebView().post(() -> getBridge().getWebView().loadUrl(shareUrl));
+            }
+        }, "stage-share").start();
+    }
+
     private void handleTransfertIntent(Intent intent) {
         if (intent == null) return;
+        String action = intent.getAction();
+        if (Intent.ACTION_SEND.equals(action) || Intent.ACTION_SEND_MULTIPLE.equals(action)) {
+            stageSharedIntent(intent);
+            return;
+        }
         Uri data = intent.getData();
         if (data == null || !"transfert".equals(data.getScheme()) || !"open".equals(data.getHost())) return;
         final String target = data.getQueryParameter("url");
@@ -198,19 +333,31 @@ import androidx.documentfile.provider.DocumentFile;
 import com.getcapacitor.*;
 import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
+import org.json.JSONObject;
 
 @CapacitorPlugin(name = "UsbStorage")
 public class UsbStoragePlugin extends Plugin {
     private String pendingTargetUri;
+    private volatile boolean copying;
+    private volatile boolean cancelRequested;
+    private volatile long copyDone;
+    private volatile long copyTotal;
+    private volatile String copyName = "";
 
     private Uri resolveTargetFolderUri(String currentRaw, String treeRaw) {
         String raw = currentRaw != null && !currentRaw.isEmpty() ? currentRaw : treeRaw;
@@ -611,6 +758,486 @@ public class UsbStoragePlugin extends Plugin {
             }
         }, "saf-copy-up").start();
     }
+
+    @PluginMethod public void progress(PluginCall call) {
+        JSObject r = new JSObject();
+        r.put("copying", copying);
+        r.put("done", copyDone);
+        r.put("total", copyTotal);
+        r.put("name", copyName);
+        call.resolve(r);
+    }
+
+    @PluginMethod public void cancel(PluginCall call) {
+        cancelRequested = true;
+        call.resolve();
+    }
+
+    @PluginMethod public void copyEntriesToDownloads(final PluginCall call) {
+        if (copying) { call.reject("Une copie est déjà en cours."); return; }
+        final JSArray urisArr = call.getArray("uris");
+        final JSArray namesArr = call.getArray("names");
+        final JSArray dirsArr = call.getArray("dirs");
+        final String treeRaw = getContext().getSharedPreferences("usb_storage", 0).getString("tree", null);
+        if (urisArr == null || urisArr.length() == 0 || treeRaw == null) { call.reject("Sélection ou support USB manquant."); return; }
+        copying = true;
+        cancelRequested = false;
+        copyDone = 0;
+        copyTotal = 0;
+        copyName = urisArr.length() + " élément(s)";
+        UsbTransferService.start(getContext(), "Copie multiple USB", copyName);
+        new Thread(() -> {
+            ContentResolver cr = getContext().getContentResolver();
+            Uri tree = Uri.parse(treeRaw);
+            int[] countOut = new int[]{0};
+            long[] bytesOut = new long[]{0L};
+            try {
+                for (int i = 0; i < urisArr.length(); i++) {
+                    if (cancelRequested) throw new IOException("Copie annulée");
+                    String raw = urisArr.optString(i, "");
+                    String nm = namesArr != null ? namesArr.optString(i, "fichier") : "fichier";
+                    boolean isDir = dirsArr != null && dirsArr.optBoolean(i, false);
+                    copyName = nm;
+                    if (isDir) {
+                        Uri u = Uri.parse(raw);
+                        String docId = raw.contains("/document/") ? DocumentsContract.getDocumentId(u) : DocumentsContract.getTreeDocumentId(u);
+                        copySafTreeRecursive(cr, tree, docId, nm, countOut, bytesOut);
+                        copyDone = bytesOut[0];
+                    } else {
+                        Uri srcUri = Uri.parse(raw);
+                        Uri target = null;
+                        File legacy = null;
+                        try {
+                            OutputStream out;
+                            if (Build.VERSION.SDK_INT >= 29) {
+                                ContentValues v = new ContentValues();
+                                v.put(MediaStore.Downloads.DISPLAY_NAME, nm);
+                                v.put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream");
+                                v.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/TRANSFERT-USB");
+                                v.put(MediaStore.Downloads.IS_PENDING, 1);
+                                target = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+                                if (target == null) throw new IOException("Impossible de créer " + nm);
+                                out = cr.openOutputStream(target);
+                            } else {
+                                File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "TRANSFERT-USB");
+                                if (!dir.exists() && !dir.mkdirs()) throw new IOException("Impossible de créer TRANSFERT-USB");
+                                legacy = uniqueFile(dir, nm);
+                                out = new FileOutputStream(legacy);
+                            }
+                            if (out == null) throw new IOException("Flux de sortie indisponible");
+                            try (InputStream in = cr.openInputStream(srcUri); OutputStream closeOut = out) {
+                                if (in == null) throw new IOException("Flux source indisponible");
+                                byte[] buf = new byte[1024 * 1024];
+                                int n;
+                                while ((n = in.read(buf)) >= 0) {
+                                    if (cancelRequested) throw new IOException("Copie annulée");
+                                    closeOut.write(buf, 0, n);
+                                    bytesOut[0] += n;
+                                    copyDone = bytesOut[0];
+                                }
+                                closeOut.flush();
+                            }
+                            if (target != null) {
+                                ContentValues done = new ContentValues();
+                                done.put(MediaStore.Downloads.IS_PENDING, 0);
+                                cr.update(target, done, null, null);
+                            }
+                            countOut[0] += 1;
+                        } catch (Exception ex) {
+                            if (target != null) { try { cr.delete(target, null, null); } catch (Exception ignored) { /* ignoré */ } }
+                            if (legacy != null) legacy.delete();
+                            throw ex;
+                        }
+                    }
+                }
+                JSObject r = new JSObject();
+                r.put("files", countOut[0]);
+                r.put("bytes", bytesOut[0]);
+                call.resolve(r);
+            } catch (Exception e) {
+                call.reject("Échec de copie : " + e.getMessage());
+            } finally {
+                copying = false;
+                UsbTransferService.stop(getContext());
+            }
+        }, "saf-copy-batch").start();
+    }
+
+    @PluginMethod public void deleteEntries(final PluginCall call) {
+        final JSArray urisArr = call.getArray("uris");
+        if (urisArr == null || urisArr.length() == 0) { call.reject("Aucun élément sélectionné."); return; }
+        new Thread(() -> {
+            ContentResolver cr = getContext().getContentResolver();
+            int deleted = 0;
+            try {
+                for (int i = 0; i < urisArr.length(); i++) {
+                    String raw = urisArr.optString(i, "");
+                    if (raw.isEmpty()) continue;
+                    if (!DocumentsContract.deleteDocument(cr, Uri.parse(raw))) {
+                        throw new IOException("Android a refusé la suppression d'un élément.");
+                    }
+                    deleted++;
+                }
+                JSObject r = new JSObject();
+                r.put("deleted", deleted);
+                call.resolve(r);
+            } catch (Exception e) {
+                call.reject("Suppression impossible : " + e.getMessage());
+            }
+        }, "saf-delete").start();
+    }
+
+    @PluginMethod public void renameEntry(final PluginCall call) {
+        final String rawUri = call.getString("uri", "");
+        final String newName = call.getString("name", "").trim();
+        if (rawUri.isEmpty() || newName.isEmpty()) { call.reject("Paramètres de renommage manquants."); return; }
+        new Thread(() -> {
+            try {
+                Uri renamed = DocumentsContract.renameDocument(getContext().getContentResolver(), Uri.parse(rawUri), newName);
+                if (renamed == null) throw new IOException("Renommage refusé par Android.");
+                JSObject r = new JSObject();
+                r.put("name", newName);
+                r.put("uri", renamed.toString());
+                call.resolve(r);
+            } catch (Exception e) {
+                call.reject("Renommage impossible : " + e.getMessage());
+            }
+        }, "saf-rename").start();
+    }
+
+    private static String safToHex(byte[] bytes) {
+        StringBuilder sb = new StringBuilder(bytes.length * 2);
+        for (byte b : bytes) {
+            sb.append(Character.forDigit((b >> 4) & 0xF, 16));
+            sb.append(Character.forDigit(b & 0xF, 16));
+        }
+        return sb.toString();
+    }
+
+    private static String safHttpJson(String rawUrl, String method, String deviceToken, String jsonBody) throws IOException {
+        HttpURLConnection c = (HttpURLConnection) new URL(rawUrl).openConnection();
+        try {
+            c.setRequestMethod(method);
+            c.setConnectTimeout(15000);
+            c.setReadTimeout(30000);
+            c.setUseCaches(false);
+            if (deviceToken != null && !deviceToken.isEmpty()) c.setRequestProperty("Authorization", "Bearer " + deviceToken);
+            if (jsonBody != null) {
+                byte[] bytes = jsonBody.getBytes(StandardCharsets.UTF_8);
+                c.setDoOutput(true);
+                c.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                try (OutputStream os = c.getOutputStream()) { os.write(bytes); }
+            }
+            int status = c.getResponseCode();
+            InputStream in = status >= 400 ? c.getErrorStream() : c.getInputStream();
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            if (in != null) {
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) >= 0) baos.write(buf, 0, n);
+                in.close();
+            }
+            String resp = baos.toString("UTF-8");
+            if (status < 200 || status >= 300) throw new IOException("Erreur PC (HTTP " + status + ")");
+            return resp;
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    private static final class SafItem {
+        final Uri uri;
+        final String name;
+        final String relDir;
+        SafItem(Uri uri, String name, String relDir) { this.uri = uri; this.name = name; this.relDir = relDir; }
+    }
+
+    private void collectSafTreeForPc(ContentResolver cr, Uri tree, String docId, String relDir, List<SafItem> out) {
+        Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId);
+        try (Cursor c = cr.query(children, new String[]{DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE}, null, null, null)) {
+            if (c == null) return;
+            int idCol = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID);
+            int nameCol = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME);
+            int mimeCol = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE);
+            while (c.moveToNext()) {
+                String cid = c.getString(idCol);
+                String cname = c.getString(nameCol);
+                String cmime = c.getString(mimeCol);
+                if (cname == null || cname.isEmpty()) cname = "fichier";
+                if (DocumentsContract.Document.MIME_TYPE_DIR.equals(cmime)) {
+                    collectSafTreeForPc(cr, tree, cid, relDir.isEmpty() ? cname : relDir + "/" + cname, out);
+                } else {
+                    out.add(new SafItem(DocumentsContract.buildDocumentUriUsingTree(tree, cid), cname, relDir));
+                }
+            }
+        }
+    }
+
+    @PluginMethod public void sendEntriesToPc(final PluginCall call) {
+        if (copying) { call.reject("Une opération est déjà en cours."); return; }
+        final JSArray urisArr = call.getArray("uris");
+        final JSArray namesArr = call.getArray("names");
+        final JSArray dirsArr = call.getArray("dirs");
+        final String origin = call.getString("origin", "");
+        final String deviceToken = call.getString("deviceToken", "");
+        final String requestedRootId = call.getString("rootId", "");
+        final String treeRaw = getContext().getSharedPreferences("usb_storage", 0).getString("tree", null);
+        if (urisArr == null || urisArr.length() == 0 || origin.isEmpty() || deviceToken.isEmpty() || treeRaw == null) {
+            call.reject("Paramètres manquants pour l'envoi vers le PC.");
+            return;
+        }
+        copying = true;
+        cancelRequested = false;
+        copyDone = 0;
+        copyTotal = 0;
+        copyName = "Préparation vers PC…";
+        UsbTransferService.start(getContext(), "Envoi USB vers PC", urisArr.length() + " élément(s)");
+        new Thread(() -> {
+            ContentResolver cr = getContext().getContentResolver();
+            Uri tree = Uri.parse(treeRaw);
+            try {
+                String rootId = requestedRootId;
+                if (rootId == null || rootId.isEmpty()) {
+                    JSONObject rootsJson = new JSONObject(safHttpJson(origin + "/api/device/roots", "GET", deviceToken, null));
+                    org.json.JSONArray arr = rootsJson.optJSONArray("items");
+                    if (arr == null || arr.length() == 0) throw new IOException("Aucun dossier partagé sur le PC.");
+                    rootId = arr.getJSONObject(0).getString("id");
+                }
+                List<SafItem> items = new ArrayList<>();
+                for (int i = 0; i < urisArr.length(); i++) {
+                    String raw = urisArr.optString(i, "");
+                    String nm = namesArr != null ? namesArr.optString(i, "fichier") : "fichier";
+                    boolean isDir = dirsArr != null && dirsArr.optBoolean(i, false);
+                    Uri u = Uri.parse(raw);
+                    if (isDir) {
+                        String docId = raw.contains("/document/") ? DocumentsContract.getDocumentId(u) : DocumentsContract.getTreeDocumentId(u);
+                        collectSafTreeForPc(cr, tree, docId, nm, items);
+                    } else {
+                        items.add(new SafItem(u, nm, ""));
+                    }
+                }
+                long accumulated = 0;
+                byte[] buf = new byte[1024 * 1024];
+                for (SafItem item : items) {
+                    if (cancelRequested) throw new IOException("Envoi annulé");
+                    copyName = item.name;
+                    long fileSize = 0;
+                    MessageDigest sha = MessageDigest.getInstance("SHA-256");
+                    try (InputStream in = cr.openInputStream(item.uri)) {
+                        if (in == null) throw new IOException("Impossible de lire " + item.name);
+                        int n;
+                        while ((n = in.read(buf)) >= 0) {
+                            if (cancelRequested) throw new IOException("Envoi annulé");
+                            sha.update(buf, 0, n);
+                            fileSize += n;
+                        }
+                    }
+                    if (copyTotal < accumulated + fileSize) copyTotal = accumulated + fileSize;
+                    JSONObject body = new JSONObject();
+                    body.put("name", item.name);
+                    body.put("size", fileSize);
+                    body.put("sha256", safToHex(sha.digest()));
+                    body.put("rootId", rootId);
+                    body.put("folder", item.relDir);
+                    body.put("policy", "rename");
+
+                    JSONObject session = new JSONObject(safHttpJson(origin + "/api/device/uploads", "POST", deviceToken, body.toString()));
+                    String uploadId = session.getString("id");
+                    long offset = session.optLong("offset", 0L);
+
+                    try (InputStream in = cr.openInputStream(item.uri)) {
+                        if (in == null) throw new IOException("Flux source indisponible");
+                        long skipped = 0;
+                        while (skipped < offset) {
+                            long s = in.skip(offset - skipped);
+                            if (s <= 0) break;
+                            skipped += s;
+                        }
+                        while (offset < fileSize) {
+                            if (cancelRequested) throw new IOException("Envoi annulé");
+                            int want = (int) Math.min(buf.length, fileSize - offset);
+                            int read = in.read(buf, 0, want);
+                            if (read <= 0) break;
+                            HttpURLConnection up = (HttpURLConnection) new URL(origin + "/api/device/uploads/" + uploadId + "/chunk?offset=" + offset).openConnection();
+                            try {
+                                up.setRequestMethod("PATCH");
+                                up.setConnectTimeout(15000);
+                                up.setReadTimeout(30000);
+                                up.setDoOutput(true);
+                                up.setFixedLengthStreamingMode(read);
+                                up.setRequestProperty("Authorization", "Bearer " + deviceToken);
+                                up.setRequestProperty("Content-Type", "application/octet-stream");
+                                try (OutputStream os = up.getOutputStream()) { os.write(buf, 0, read); }
+                                int st = up.getResponseCode();
+                                if (st < 200 || st >= 300) throw new IOException("Bloc refusé (HTTP " + st + ")");
+                                offset += read;
+                                copyDone = accumulated + offset;
+                            } finally {
+                                up.disconnect();
+                            }
+                        }
+                    }
+                    safHttpJson(origin + "/api/device/uploads/" + uploadId + "/complete", "POST", deviceToken, "{}");
+                    accumulated += fileSize;
+                    copyDone = accumulated;
+                }
+                JSObject r = new JSObject();
+                r.put("files", items.size());
+                r.put("bytes", accumulated);
+                call.resolve(r);
+            } catch (Exception e) {
+                call.reject("Envoi vers le PC impossible : " + e.getMessage());
+            } finally {
+                copying = false;
+                UsbTransferService.stop(getContext());
+            }
+        }, "saf-send-pc").start();
+    }
+
+    @PluginMethod public void downloadFromPcToUsb(final PluginCall call) {
+        if (copying) { call.reject("Une opération est déjà en cours."); return; }
+        final String curRaw = call.getString("uri");
+        final String treeRaw = getContext().getSharedPreferences("usb_storage", 0).getString("tree", null);
+        final String origin = call.getString("origin", "");
+        final String deviceToken = call.getString("deviceToken", "");
+        final String source = call.getString("source", "");
+        final String root = call.getString("root", "");
+        final String path = call.getString("path", "");
+        final String itemId = call.getString("id", "");
+        final Uri parentDocUri = resolveTargetFolderUri(curRaw, treeRaw);
+        if (parentDocUri == null || origin.isEmpty() || deviceToken.isEmpty()) {
+            call.reject("Dossier USB cible ou PC introuvable.");
+            return;
+        }
+        copying = true;
+        cancelRequested = false;
+        copyDone = 0;
+        copyTotal = 0;
+        copyName = "Préparation…";
+        UsbTransferService.start(getContext(), "PC vers support USB", "Téléchargement direct sur USB");
+        new Thread(() -> {
+            ContentResolver cr = getContext().getContentResolver();
+            Uri destUri = null;
+            try {
+                JSONObject req = new JSONObject();
+                req.put("source", source);
+                if ("outbox".equals(source)) req.put("id", itemId);
+                else { req.put("root", root); req.put("path", path); }
+                JSONObject ticket = new JSONObject(safHttpJson(origin + "/api/device/downloads", "POST", deviceToken, req.toString()));
+                String dlUrl = origin + ticket.getString("url");
+                String fileName = ticket.getString("fileName");
+                long fileSize = ticket.getLong("size");
+                copyName = fileName;
+                copyTotal = fileSize;
+
+                destUri = DocumentsContract.createDocument(cr, parentDocUri, "application/octet-stream", fileName);
+                if (destUri == null) throw new IOException("Impossible de créer « " + fileName + " » sur le support USB");
+                HttpURLConnection conn = (HttpURLConnection) new URL(dlUrl).openConnection();
+                conn.setConnectTimeout(15000);
+                conn.setReadTimeout(30000);
+                try {
+                    int st = conn.getResponseCode();
+                    if (st < 200 || st >= 300) throw new IOException("Le PC a refusé le téléchargement (HTTP " + st + ")");
+                    try (InputStream in = conn.getInputStream(); OutputStream out = cr.openOutputStream(destUri)) {
+                        if (out == null) throw new IOException("Flux USB indisponible");
+                        byte[] buf = new byte[1024 * 1024];
+                        long written = 0;
+                        int n;
+                        while ((n = in.read(buf)) >= 0) {
+                            if (cancelRequested) throw new IOException("Copie annulée");
+                            out.write(buf, 0, n);
+                            written += n;
+                            copyDone = written;
+                        }
+                        out.flush();
+                    }
+                } finally {
+                    conn.disconnect();
+                }
+                JSObject r = new JSObject();
+                r.put("name", fileName);
+                r.put("bytes", fileSize);
+                call.resolve(r);
+            } catch (Exception e) {
+                if (destUri != null) { try { DocumentsContract.deleteDocument(cr, destUri); } catch (Exception ignored) { /* ignoré */ } }
+                call.reject("Échec PC vers USB : " + e.getMessage());
+            } finally {
+                copying = false;
+                UsbTransferService.stop(getContext());
+            }
+        }, "saf-pc-to-usb").start();
+    }
+
+    @PluginMethod public void copyLocalFilesToUsb(final PluginCall call) {
+        if (copying) { call.reject("Une opération est déjà en cours."); return; }
+        final String curRaw = call.getString("uri");
+        final String treeRaw = getContext().getSharedPreferences("usb_storage", 0).getString("tree", null);
+        final JSArray pathsArr = call.getArray("paths");
+        final Uri parentDocUri = resolveTargetFolderUri(curRaw, treeRaw);
+        if (parentDocUri == null || pathsArr == null || pathsArr.length() == 0) {
+            call.reject("Dossier USB cible ou fichiers manquants.");
+            return;
+        }
+        final List<File> files = new ArrayList<>();
+        try {
+            File shareRoot = new File(getContext().getCacheDir(), "shared-incoming").getCanonicalFile();
+            String prefix = shareRoot.getPath() + File.separator;
+            for (int i = 0; i < pathsArr.length(); i++) {
+                String rawPath = pathsArr.optString(i, "");
+                if (rawPath.isEmpty()) continue;
+                File f = new File(rawPath).getCanonicalFile();
+                if (f.getPath().startsWith(prefix) && f.exists() && f.isFile()) files.add(f);
+            }
+        } catch (IOException e) {
+            call.reject("Chemin de partage invalide.");
+            return;
+        }
+        if (files.isEmpty()) { call.reject("Fichiers partagés introuvables."); return; }
+        copying = true;
+        cancelRequested = false;
+        copyDone = 0;
+        long total = 0;
+        for (File f : files) total += f.length();
+        copyTotal = total;
+        copyName = files.get(0).getName();
+        UsbTransferService.start(getContext(), "Copie vers support USB", files.size() + " fichier(s)");
+        new Thread(() -> {
+            ContentResolver cr = getContext().getContentResolver();
+            try {
+                long done = 0;
+                byte[] buf = new byte[1024 * 1024];
+                for (File f : files) {
+                    if (cancelRequested) throw new IOException("Copie annulée");
+                    copyName = f.getName();
+                    Uri destUri = DocumentsContract.createDocument(cr, parentDocUri, "application/octet-stream", f.getName());
+                    if (destUri == null) throw new IOException("Impossible de créer " + f.getName());
+                    try (FileInputStream in = new FileInputStream(f); OutputStream out = cr.openOutputStream(destUri)) {
+                        if (out == null) throw new IOException("Flux USB indisponible");
+                        int n;
+                        while ((n = in.read(buf)) >= 0) {
+                            if (cancelRequested) throw new IOException("Copie annulée");
+                            out.write(buf, 0, n);
+                            done += n;
+                            copyDone = done;
+                        }
+                        out.flush();
+                    } catch (Exception e) {
+                        try { DocumentsContract.deleteDocument(cr, destUri); } catch (Exception ignored) { /* ignoré */ }
+                        throw e;
+                    }
+                }
+                JSObject r = new JSObject();
+                r.put("count", files.size());
+                r.put("bytes", done);
+                call.resolve(r);
+            } catch (Exception e) {
+                call.reject("Copie vers USB impossible : " + e.getMessage());
+            } finally {
+                copying = false;
+                UsbTransferService.stop(getContext());
+            }
+        }, "saf-local-copy").start();
+    }
 }
 `);
 
@@ -652,8 +1279,8 @@ if (!gradleDeps.includes('androidx.documentfile:documentfile')) {
 
 // --- build.gradle : version
 let gradle = fs.readFileSync(gradlePath, 'utf8');
-const versionName = process.env.APP_VERSION || '1.0.18';
-const versionCode = process.env.APP_VERSION_CODE || '18';
+const versionName = process.env.APP_VERSION || '1.0.19';
+const versionCode = process.env.APP_VERSION_CODE || '19';
 gradle = mustReplace(gradle, /versionCode \d+/, `versionCode ${versionCode}`, 'versionCode');
 gradle = mustReplace(gradle, /versionName "[^"]*"/, `versionName "${versionName}"`, 'versionName');
 fs.writeFileSync(gradlePath, gradle);

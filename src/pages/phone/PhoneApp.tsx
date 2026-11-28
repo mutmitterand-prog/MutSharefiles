@@ -1,9 +1,15 @@
 import { useCallback, useEffect, useState } from 'react';
 import { ArrowLeftRight, FolderOpen, HardDrive, History, Home, Settings, Smartphone } from 'lucide-react';
 import { AppShell, type NavItem } from '@/components/AppShell';
+import { useRealtimeEvents } from '@/hooks/useRealtimeEvents';
 import { useTheme } from '@/hooks/useTheme';
 import { apiRequest, deviceSession, onUnauthorized } from '@/services/api';
-import { hasNativeApp, openNativeLauncher } from '@/services/nativeBridge';
+import {
+  clearPairedPcSession,
+  hasNativeApp,
+  openNativeLauncher,
+  savePairedPcSession,
+} from '@/services/nativeBridge';
 import PhonePairingPage from './PhonePairingPage';
 import PhoneUnpairedPage from './PhoneUnpairedPage';
 import PhoneHomePage from './PhoneHomePage';
@@ -34,11 +40,13 @@ export default function PhoneApp() {
 
   const disconnect = useCallback(() => {
     deviceSession.clear();
+    void clearPairedPcSession();
     setSession({ status: 'unpaired' });
   }, []);
 
   useEffect(() => {
     return onUnauthorized(() => {
+      void clearPairedPcSession();
       setSession({ status: 'unpaired' });
     });
   }, []);
@@ -58,11 +66,27 @@ export default function PhoneApp() {
   }, []);
 
   useEffect(() => {
+    if (session.status === 'paired') {
+      void savePairedPcSession(session.token, session.computerName);
+    }
+  }, [session]);
+
+  useRealtimeEvents(
+    session.status === 'paired' ? '/api/device/events' : null,
+    session.status === 'paired' ? session.token : null,
+    (eventName) => {
+      if (eventName === 'device:revoked') {
+        disconnect();
+      }
+    },
+  );
+
+  useEffect(() => {
     if (session.status !== 'paired') return;
     const verify = () => {
       apiRequest<{ computerName: string }>('/api/device/ping', { token: session.token }).catch(() => undefined);
     };
-    const timer = window.setInterval(verify, 5000);
+    const timer = window.setInterval(verify, 10000);
     const onFocus = () => verify();
     const onVisibility = () => {
       if (document.visibilityState === 'visible') verify();

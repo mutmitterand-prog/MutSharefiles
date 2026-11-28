@@ -4,6 +4,7 @@ import { logger } from '../logger.js';
 import { readJson, serialize, writeJsonAtomic } from './jsonStore.js';
 import { ApiError } from '../security/ApiError.js';
 import { generateId, generateToken, hashToken, tokensMatch } from '../security/tokens.js';
+import { emitDeviceEvent, emitLocalEvent } from './realtimeService.js';
 
 const DEVICES_FILE = path.join(DATA_DIR, 'devices.json');
 const LAST_SEEN_WRITE_INTERVAL_MS = 30 * 1000;
@@ -42,6 +43,7 @@ export function createDevice({ name, ip }) {
     };
     devices.push(device);
     await writeJsonAtomic(DEVICES_FILE, devices);
+    emitLocalEvent('devices:updated', { action: 'added', deviceId: device.id });
     return { device: publicDevice(device), token };
   });
 }
@@ -79,6 +81,8 @@ export function removeDevice(deviceId) {
       throw new ApiError(404, 'DEVICE_NOT_FOUND', 'Cet appareil n\'est pas associé.');
     }
     await writeJsonAtomic(DEVICES_FILE, remaining);
+    emitLocalEvent('devices:updated', { action: 'removed', deviceId });
+    emitDeviceEvent(deviceId, 'device:revoked', { id: deviceId });
   });
 }
 

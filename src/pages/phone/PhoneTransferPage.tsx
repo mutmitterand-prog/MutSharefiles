@@ -1,12 +1,29 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { InputHTMLAttributes } from 'react';
-import { Download, ExternalLink, FileUp, Pause, Play, Upload, XCircle } from 'lucide-react';
+import { Download, ExternalLink, Eye, FileUp, Loader2, Pause, Play, Share2, Upload, XCircle } from 'lucide-react';
+import { MediaPreviewModal, type PreviewTarget } from '@/components/MediaPreviewModal';
 import { Button, Card, EmptyState, PageHeader, ProgressBar, ErrorBanner } from '@/components/ui';
 import { UploadQueue } from '@/components/UploadQueue';
 import { usePolling } from '@/hooks/usePolling';
+import { useRealtimeEvents } from '@/hooks/useRealtimeEvents';
 import { useUploadQueue } from '@/hooks/useUploadQueue';
 import { apiRequest, formatBytes, formatDate, formatEta, formatSpeed } from '@/services/api';
-import { createDownloadControl, downloadToDevice, openNativeDownloadedFile, type DownloadControl } from '@/services/download';
+import {
+  createDownloadControl,
+  createPreviewTicket,
+  downloadToDevice,
+  openNativeDownloadedFile,
+  type DownloadControl,
+} from '@/services/download';
+import {
+  cancelNativeShareUpload,
+  clearPendingAndroidShares,
+  getNativeShareProgress,
+  getPendingAndroidShares,
+  hasNativeApp,
+  sendPendingAndroidSharesToPc,
+  type PendingShareItem,
+} from '@/services/nativeBridge';
 import type { OutboxItem, SharedFolder } from '@/types';
 
 type Tab = 'send' | 'receive';
@@ -34,7 +51,7 @@ function TabButton({ active, onClick, label }: { active: boolean; onClick: () =>
     <button
       type="button"
       onClick={onClick}
-      className={`rounded-xl border px-4 py-3.5 text-sm font-medium transition ${
+      className={`min-h-[44px] rounded-xl border px-4 py-3 text-sm font-medium transition ${
         active
           ? 'border-teal-500 bg-teal-50 text-teal-700 dark:bg-teal-500/10 dark:text-teal-300'
           : 'border-slate-200 bg-white text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300'
@@ -55,8 +72,95 @@ function SendToPc({ token }: Props) {
     meta: { rootId, folder: '' },
   });
 
+  const [pendingShares, setPendingShares] = useState<PendingShareItem[]>([]);
+  const [shareSending, setShareSending] = useState(false);
+  const [shareStatus, setShareStatus] = useState<{ done: number; total: number; name: string } | null>(null);
+  const [shareMessage, setShareMessage] = useState<string | null>(null);
+  const [shareError, setShareError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!hasNativeApp()) return;
+    void getPendingAndroidShares().then(setPendingShares);
+  }, []);
+
+  const sendShares = async () => {
+    if (!rootId || shareSending) return;
+    setShareSending(true);
+    setShareError(null);
+    setShareMessage(null);
+    const timer = window.setInterval(() => {
+      void getNativeShareProgress().then((p) => {
+        if (p?.sharing) setShareStatus({ done: p.done, total: p.total, name: p.name });
+      });
+    }, 300);
+    try {
+      const res = await sendPendingAndroidSharesToPc(token, rootId);
+      setPendingShares([]);
+      setShareMessage(`${res.files} fichier(s) partagé(s) envoyé(s) sur le PC (${formatBytes(res.bytes)}).`);
+    } catch (err) {
+      setShareError(err instanceof Error ? err.message : "Échec de l'envoi des fichiers partagés.");
+    } finally {
+      window.clearInterval(timer);
+      setShareSending(false);
+      setShareStatus(null);
+    }
+  };
+
+  const dismissShares = async () => {
+    await clearPendingAndroidShares();
+    setPendingShares([]);
+  };
+
   return (
     <div className="space-y-5">
+      {pendingShares.length > 0 && (
+        <Card className="border-teal-200 bg-teal-50/50 dark:border-teal-800 dark:bg-teal-500/5">
+          <div className="mb-3 flex items-center gap-2 text-teal-800 dark:text-teal-200">
+            <Share2 size={18} />
+            <h2 className="font-semibold">Fichiers partagés vers TRANSFERT ({pendingShares.length})</h2>
+          </div>
+          <ul className="mb-4 max-h-36 space-y-1 overflow-y-auto text-xs text-slate-600 dark:text-slate-300">
+            {pendingShares.map((item) => (
+              <li key={item.filePath} className="flex justify-between gap-2">
+                <span className="truncate font-medium">{item.name}</span>
+                <span className="shrink-0 tabular-nums">{formatBytes(item.size)}</span>
+              </li>
+            ))}
+          </ul>
+          {shareError && <div className="mb-3"><ErrorBanner message={shareError} /></div>}
+          {shareStatus && (
+            <div className="mb-3 space-y-1.5">
+              <ProgressBar value={shareStatus.total > 0 ? (shareStatus.done / shareStatus.total) * 100 : 0} />
+              <div className="flex justify-between text-xs text-slate-500 tabular-nums">
+                <span className="truncate">{shareStatus.name}</span>
+                <span>{formatBytes(shareStatus.done)} / {formatBytes(shareStatus.total)}</span>
+              </div>
+            </div>
+          )}
+          <div className="flex flex-wrap gap-2">
+            <Button onClick={() => void sendShares()} disabled={!rootId || shareSending} className="min-h-[44px]">
+              {shareSending ? <Loader2 size={16} className="animate-spin" /> : <Upload size={16} />}
+              {shareSending ? 'Envoi en cours…' : 'Envoyer au PC'}
+            </Button>
+            {shareSending ? (
+              <Button variant="ghost" onClick={() => void cancelNativeShareUpload()} className="min-h-[44px] text-rose-600">
+                <XCircle size={16} /> Annuler
+              </Button>
+            ) : (
+              <Button variant="secondary" onClick={() => void dismissShares()} className="min-h-[44px]">
+                Ignorer
+              </Button>
+            )}
+          </div>
+        </Card>
+      )}
+
+      {shareMessage && (
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800 dark:border-emerald-800 dark:bg-emerald-500/10 dark:text-emerald-200">
+          {shareMessage}
+        </div>
+      )}
+
       <Card>
         <label className="flex cursor-pointer flex-col items-center gap-3 rounded-xl border-2 border-dashed border-slate-300 px-5 py-10 text-center transition active:bg-teal-50 dark:border-slate-700 dark:active:bg-teal-500/5">
           <FileUp size={36} className="text-teal-600 dark:text-teal-400" />
@@ -78,7 +182,7 @@ function SendToPc({ token }: Props) {
           <div className="mt-4"><ErrorBanner message="Aucun dossier partagé n'est configuré sur le PC." /></div>
         )}
         <div className="mt-3 text-center">
-          <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-teal-200 px-4 py-2.5 text-sm font-medium text-teal-700 hover:bg-teal-50 dark:border-teal-900 dark:text-teal-300 dark:hover:bg-teal-500/10">
+          <label className="inline-flex min-h-[44px] cursor-pointer items-center gap-2 rounded-xl border border-teal-200 px-4 py-2.5 text-sm font-medium text-teal-700 hover:bg-teal-50 dark:border-teal-900 dark:text-teal-300 dark:hover:bg-teal-500/10">
             <Upload size={16} /> Envoyer un dossier complet
             <input
               type="file"
@@ -118,11 +222,19 @@ interface DownloadNotice {
 }
 
 function ReceiveFromPc({ token }: Props) {
-  const outbox = usePolling(() => apiRequest<{ items: OutboxItem[] }>('/api/device/outbox', { token }), 5000, [token]);
+  const outbox = usePolling(() => apiRequest<{ items: OutboxItem[] }>('/api/device/outbox', { token }), 12000, [token]);
   const [progress, setProgress] = useState<{ id: string; received: number; total: number; speed: number; paused: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<DownloadNotice | null>(null);
+  const [previewTarget, setPreviewTarget] = useState<{ preview: PreviewTarget; item: OutboxItem } | null>(null);
+  const [previewLoadingId, setPreviewLoadingId] = useState<string | null>(null);
   const controlRef = useRef<DownloadControl | null>(null);
+
+  useRealtimeEvents('/api/device/events', token, (eventName) => {
+    if (eventName === 'outbox:updated') {
+      void outbox.refresh();
+    }
+  });
 
   const receive = async (item: OutboxItem) => {
     setError(null);
@@ -156,6 +268,19 @@ function ReceiveFromPc({ token }: Props) {
     }
   };
 
+  const openPreview = async (item: OutboxItem) => {
+    setError(null);
+    setPreviewLoadingId(item.id);
+    try {
+      const ticket = await createPreviewTicket({ source: 'outbox', id: item.id }, token);
+      setPreviewTarget({ preview: ticket, item });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Impossible d'ouvrir l'aperçu.");
+    } finally {
+      setPreviewLoadingId(null);
+    }
+  };
+
   const openNoticeFile = async () => {
     if (!notice?.contentUri) return;
     setError(null);
@@ -181,60 +306,88 @@ function ReceiveFromPc({ token }: Props) {
   };
 
   return (
-    <Card>
-      <p className="mb-4 text-sm text-slate-500 dark:text-slate-400">
-        Fichiers que le PC a mis à disposition. Chaque fichier est vérifié avant d'être enregistré sur le téléphone.
-      </p>
-      <div className="mb-4"><ErrorBanner message={error} /></div>
-      {notice && (
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-teal-200 bg-teal-50 px-4 py-3 text-sm text-teal-800 dark:border-teal-500/30 dark:bg-teal-500/10 dark:text-teal-200">
-          <span className="min-w-0 flex-1 break-words">{notice.text}</span>
-          {notice.contentUri && (
-            <Button variant="secondary" onClick={openNoticeFile} className="min-h-[44px] shrink-0 px-3.5">
-              <ExternalLink size={16} /> Ouvrir
-            </Button>
-          )}
-        </div>
-      )}
-      {outbox.data && outbox.data.items.length > 0 ? (
-        <ul className="divide-y divide-slate-100 dark:divide-slate-800">
-          {outbox.data.items.map((item) => (
-            <li key={item.id} className="space-y-2 py-3">
-              <div className="flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <p className="truncate font-medium">{item.name}</p>
-                  <p className="text-xs text-slate-500">{formatBytes(item.size)} · {formatDate(item.createdAt)}</p>
+    <>
+      <Card>
+        <p className="mb-4 text-sm text-slate-500 dark:text-slate-400">
+          Fichiers mis à disposition par le PC. Prévisualisez directement ou téléchargez avec vérification SHA-256.
+        </p>
+        <div className="mb-4"><ErrorBanner message={error} /></div>
+        {notice && (
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-teal-200 bg-teal-50 px-4 py-3 text-sm text-teal-800 dark:border-teal-500/30 dark:bg-teal-500/10 dark:text-teal-200">
+            <span className="min-w-0 flex-1 break-words">{notice.text}</span>
+            {notice.contentUri && (
+              <Button variant="secondary" onClick={() => void openNoticeFile()} className="min-h-[44px] shrink-0 px-3.5">
+                <ExternalLink size={16} /> Ouvrir
+              </Button>
+            )}
+          </div>
+        )}
+        {outbox.data && outbox.data.items.length > 0 ? (
+          <ul className="divide-y divide-slate-100 dark:divide-slate-800">
+            {outbox.data.items.map((item) => (
+              <li key={item.id} className="space-y-2 py-3">
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void openPreview(item)}
+                    className="min-h-[44px] min-w-0 flex-1 text-left"
+                  >
+                    <p className="truncate font-medium">{item.name}</p>
+                    <p className="text-xs text-slate-500 tabular-nums">{formatBytes(item.size)} · {formatDate(item.createdAt)}</p>
+                  </button>
+                  <button
+                    type="button"
+                    title="Aperçu sans télécharger"
+                    onClick={() => void openPreview(item)}
+                    disabled={previewLoadingId === item.id}
+                    className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+                  >
+                    {previewLoadingId === item.id ? <Loader2 size={18} className="animate-spin" /> : <Eye size={18} />}
+                  </button>
+                  <Button variant="secondary" onClick={() => void receive(item)} disabled={progress !== null} className="min-h-[44px] shrink-0 px-3">
+                    <Download size={16} /> Recevoir
+                  </Button>
                 </div>
-                <Button variant="secondary" onClick={() => receive(item)} disabled={progress !== null} className="shrink-0 px-3">
-                  <Download size={16} /> Recevoir
-                </Button>
-              </div>
-              {progress?.id === item.id && (
-                <div className="space-y-2">
-                  <ProgressBar value={progress.total > 0 ? (progress.received / progress.total) * 100 : 0} />
-                  <div className="flex flex-wrap justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-                    <span>{progress.total > 0 ? ((progress.received / progress.total) * 100).toFixed(0) : 0} %</span>
-                    <span>{progress.paused ? 'En pause' : formatSpeed(progress.speed)}</span>
-                    {!progress.paused && formatEta(progress.total - progress.received, progress.speed) && (
-                      <span>Environ {formatEta(progress.total - progress.received, progress.speed)}</span>
-                    )}
+                {progress?.id === item.id && (
+                  <div className="space-y-2">
+                    <ProgressBar value={progress.total > 0 ? (progress.received / progress.total) * 100 : 0} />
+                    <div className="flex flex-wrap justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                      <span>{progress.total > 0 ? ((progress.received / progress.total) * 100).toFixed(0) : 0} %</span>
+                      <span>{progress.paused ? 'En pause' : formatSpeed(progress.speed)}</span>
+                      {!progress.paused && formatEta(progress.total - progress.received, progress.speed) && (
+                        <span>Environ {formatEta(progress.total - progress.received, progress.speed)}</span>
+                      )}
+                    </div>
+                    <div className="flex gap-2">
+                      <Button variant="secondary" onClick={togglePause} className="min-h-[44px] py-1.5 text-xs">
+                        {progress.paused ? <Play size={14} /> : <Pause size={14} />} {progress.paused ? 'Reprendre' : 'Pause'}
+                      </Button>
+                      <Button variant="ghost" onClick={cancelDownload} className="min-h-[44px] py-1.5 text-xs">
+                        <XCircle size={14} /> Annuler
+                      </Button>
+                    </div>
                   </div>
-                  <div className="flex gap-2">
-                    <Button variant="secondary" onClick={togglePause} className="py-1.5 text-xs">
-                      {progress.paused ? <Play size={14} /> : <Pause size={14} />} {progress.paused ? 'Reprendre' : 'Pause'}
-                    </Button>
-                    <Button variant="ghost" onClick={cancelDownload} className="py-1.5 text-xs">
-                      <XCircle size={14} /> Annuler
-                    </Button>
-                  </div>
-                </div>
-              )}
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <EmptyState icon={<Upload size={22} />} title="Rien à recevoir" text="Le PC n'a mis aucun fichier à disposition pour le moment." />
+                )}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <EmptyState icon={<Upload size={22} />} title="Rien à recevoir" text="Le PC n'a mis aucun fichier à disposition pour le moment." />
+        )}
+      </Card>
+
+      {previewTarget && (
+        <MediaPreviewModal
+          preview={previewTarget.preview}
+          downloading={progress !== null}
+          onDownload={() => {
+            const target = previewTarget.item;
+            setPreviewTarget(null);
+            void receive(target);
+          }}
+          onClose={() => setPreviewTarget(null)}
+        />
       )}
-    </Card>
+    </>
   );
 }

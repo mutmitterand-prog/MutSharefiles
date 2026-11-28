@@ -3,6 +3,7 @@ import { ArrowLeftRight, ArrowRight, FolderOpen, HardDrive, Monitor, Stethoscope
 import { AiDiagnosticModal } from '@/components/AiModals';
 import { Badge, Button, Card, EmptyState, PageHeader } from '@/components/ui';
 import { usePolling } from '@/hooks/usePolling';
+import { useRealtimeEvents } from '@/hooks/useRealtimeEvents';
 import { apiRequest, formatBytes, formatDate } from '@/services/api';
 import { hasNativeApp, openNativeLauncher } from '@/services/nativeBridge';
 import type { HistoryEntry } from '@/types';
@@ -14,8 +15,14 @@ interface Props {
 }
 
 export default function PhoneHomePage({ token, computerName, onNavigate }: Props) {
-  const history = usePolling(() => apiRequest<{ items: HistoryEntry[] }>('/api/device/history', { token }), 5000, [token]);
+  const history = usePolling(() => apiRequest<{ items: HistoryEntry[] }>('/api/device/history', { token }), 12000, [token]);
   const [showDiagnostic, setShowDiagnostic] = useState(false);
+
+  useRealtimeEvents('/api/device/events', token, (eventName) => {
+    if (eventName === 'history:updated') {
+      void history.refresh();
+    }
+  });
   const items = history.data?.items ?? [];
   const nativeApp = hasNativeApp();
 

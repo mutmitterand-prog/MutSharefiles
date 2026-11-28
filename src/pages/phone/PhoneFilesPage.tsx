@@ -1,10 +1,31 @@
-import { useState, type FormEvent } from 'react';
-import { ChevronRight, ExternalLink, File, Folder, FolderOpen, Loader2, Sparkles } from 'lucide-react';
+import { useRef, useState, type FormEvent } from 'react';
+import {
+  ChevronRight,
+  Download,
+  ExternalLink,
+  Eye,
+  File,
+  Folder,
+  FolderOpen,
+  Loader2,
+  Sparkles,
+  XCircle,
+} from 'lucide-react';
 import { AiAnalyzeModal } from '@/components/AiModals';
-import { Button, Card, EmptyState, ErrorBanner, PageHeader } from '@/components/ui';
+import { MediaPreviewModal, type PreviewTarget } from '@/components/MediaPreviewModal';
+import { Button, Card, EmptyState, ErrorBanner, PageHeader, ProgressBar } from '@/components/ui';
 import { usePolling } from '@/hooks/usePolling';
+import { useRealtimeEvents } from '@/hooks/useRealtimeEvents';
 import { apiRequest, formatBytes } from '@/services/api';
-import { downloadToDevice, openNativeDownloadedFile } from '@/services/download';
+import {
+  createDownloadControl,
+  createPreviewTicket,
+  downloadFolderToDevice,
+  downloadToDevice,
+  openNativeDownloadedFile,
+  type DownloadControl,
+  type FolderDownloadProgress,
+} from '@/services/download';
 import type { AiSearchItem, AiSearchResult, FolderEntry, FolderListing, SharedFolder } from '@/types';
 
 interface Props {
@@ -28,10 +49,14 @@ export default function PhoneFilesPage({ token }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<DownloadNotice | null>(null);
   const [busy, setBusy] = useState(false);
+  const [folderProgress, setFolderProgress] = useState<(FolderDownloadProgress & { folderName: string }) | null>(null);
+  const folderControlRef = useRef<DownloadControl | null>(null);
   const [aiQuery, setAiQuery] = useState('');
   const [aiSearching, setAiSearching] = useState(false);
   const [aiSearch, setAiSearch] = useState<AiSearchResult | null>(null);
   const [analyzingEntry, setAnalyzingEntry] = useState<FolderEntry | null>(null);
+  const [previewTarget, setPreviewTarget] = useState<{ preview: PreviewTarget; entry: FolderEntry } | null>(null);
+  const [previewLoadingPath, setPreviewLoadingPath] = useState<string | null>(null);
 
   const roots = usePolling(() => apiRequest<{ items: SharedFolder[] }>('/api/device/roots', { token }), 60000, [token]);
   const listing = usePolling(
@@ -45,6 +70,12 @@ export default function PhoneFilesPage({ token }: Props) {
     60000,
     [token, location?.rootId, location?.path],
   );
+
+  useRealtimeEvents('/api/device/events', token, (eventName) => {
+    if (eventName === 'files:updated' && location) {
+      void listing.refresh();
+    }
+  });
 
   const open = (entry: FolderEntry) => {
     if (!location) return;
@@ -60,7 +91,7 @@ export default function PhoneFilesPage({ token }: Props) {
     setLocation({ ...location, path: parts.join('/') });
   };
 
-  const receive = async (entry: FolderEntry) => {
+  const receiveFile = async (entry: FolderEntry) => {
     if (!location) return;
     setError(null);
     setNotice(null);
@@ -69,7 +100,7 @@ export default function PhoneFilesPage({ token }: Props) {
       const res = await downloadToDevice({ source: 'folder', root: location.rootId, path: entry.path }, token, () => undefined);
       if (res.status === 'completed') {
         setNotice({
-          text: `Enregistré dans Téléchargements : ${res.fileName ?? entry.name}`,
+          text: `Enregistré dans Téléchargements/TRANSFERT : ${res.fileName ?? entry.name}`,
           contentUri: res.contentUri,
           mimeType: res.mimeType,
         });
@@ -80,6 +111,71 @@ export default function PhoneFilesPage({ token }: Props) {
       setError(err instanceof Error ? err.message : 'Le téléchargement a échoué.');
     } finally {
       setBusy(false);
+    }
+  };
+
+  const receiveFolder = async (entry: FolderEntry) => {
+    if (!location || busy) return;
+    setError(null);
+    setNotice(null);
+    setBusy(true);
+    const control = createDownloadControl();
+    folderControlRef.current = control;
+    setFolderProgress({
+      folderName: entry.name,
+      doneFiles: 0,
+      totalFiles: 0,
+      receivedBytes: 0,
+      totalBytes: 0,
+      currentFile: 'Analyse du dossier…',
+    });
+    try {
+      const res = await downloadFolderToDevice(
+        location.rootId,
+        entry.path,
+        entry.name,
+        token,
+        (prog) => setFolderProgress({ ...prog, folderName: entry.name }),
+        control,
+      );
+      if (res.status === 'cancelled') {
+        setNotice({ text: `Téléchargement du dossier « ${res.folderName} » annulé.` });
+      } else if (res.filesCount === 0) {
+        setNotice({ text: `Le dossier « ${res.folderName} » est vide.` });
+      } else {
+        setNotice({
+          text: `Dossier « ${res.folderName} » enregistré (${res.filesCount} fichier(s) dans Téléchargements/TRANSFERT/${res.folderName})${
+            res.truncated ? ' — limité aux 2000 premiers fichiers.' : '.'
+          }`,
+        });
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Le téléchargement du dossier a échoué.');
+    } finally {
+      folderControlRef.current = null;
+      setFolderProgress(null);
+      setBusy(false);
+    }
+  };
+
+  const cancelFolderDownload = () => {
+    const control = folderControlRef.current;
+    if (!control) return;
+    control.cancelled = true;
+    control.abort.abort();
+  };
+
+  const openPreview = async (entry: FolderEntry) => {
+    if (!location) return;
+    setError(null);
+    setPreviewLoadingPath(entry.path);
+    try {
+      const ticket = await createPreviewTicket({ source: 'folder', root: location.rootId, path: entry.path }, token);
+      setPreviewTarget({ preview: ticket, entry });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Impossible d'ouvrir l'aperçu.");
+    } finally {
+      setPreviewLoadingPath(null);
     }
   };
 
@@ -124,19 +220,42 @@ export default function PhoneFilesPage({ token }: Props) {
 
   return (
     <>
-      <PageHeader title="Fichiers" subtitle="Parcourez les dossiers partagés du PC et récupérez un fichier." />
+      <PageHeader title="Fichiers" subtitle="Parcourez, prévisualisez en direct ou récupérez fichiers et dossiers du PC." />
       <div className="space-y-4">
         <ErrorBanner message={error} />
         {notice && (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-teal-200 bg-teal-50 px-4 py-3 text-sm text-teal-800 dark:border-teal-500/30 dark:bg-teal-500/10 dark:text-teal-200">
             <span className="min-w-0 flex-1 break-words">{notice.text}</span>
             {notice.contentUri && (
-              <Button variant="secondary" onClick={openNoticeFile} className="min-h-[44px] shrink-0 px-3.5">
+              <Button variant="secondary" onClick={() => void openNoticeFile()} className="min-h-[44px] shrink-0 px-3.5">
                 <ExternalLink size={16} /> Ouvrir
               </Button>
             )}
           </div>
         )}
+        {folderProgress && (
+          <Card className="space-y-2 border-teal-200 bg-teal-50/40 dark:border-teal-800 dark:bg-teal-500/5">
+            <div className="flex items-center justify-between gap-3">
+              <p className="min-w-0 truncate text-sm font-semibold">
+                Dossier : {folderProgress.folderName}
+              </p>
+              <Button variant="ghost" onClick={cancelFolderDownload} className="min-h-[44px] shrink-0 px-3 text-xs text-rose-600">
+                <XCircle size={15} /> Annuler
+              </Button>
+            </div>
+            <ProgressBar
+              value={folderProgress.totalBytes > 0 ? (folderProgress.receivedBytes / folderProgress.totalBytes) * 100 : 0}
+            />
+            <div className="flex flex-wrap justify-between gap-2 text-xs text-slate-600 dark:text-slate-300 tabular-nums">
+              <span className="truncate">{folderProgress.currentFile || 'Finalisation…'}</span>
+              <span>
+                {folderProgress.doneFiles}/{folderProgress.totalFiles || '…'} fichier(s) · {formatBytes(folderProgress.receivedBytes)} /{' '}
+                {formatBytes(folderProgress.totalBytes)}
+              </span>
+            </div>
+          </Card>
+        )}
+
         {!location ? (
           <Card>
             <h2 className="mb-3 font-semibold">Dossiers partagés</h2>
@@ -153,7 +272,7 @@ export default function PhoneFilesPage({ token }: Props) {
                         setAiQuery('');
                         setLocation({ rootId: root.id, rootLabel: root.label, path: '' });
                       }}
-                      className="flex w-full items-center justify-between gap-3 py-3.5 text-left"
+                      className="flex min-h-[48px] w-full items-center justify-between gap-3 py-3 text-left"
                     >
                       <span className="flex items-center gap-3 font-medium">
                         <FolderOpen size={20} className="text-teal-600 dark:text-teal-400" /> {root.label}
@@ -175,7 +294,7 @@ export default function PhoneFilesPage({ token }: Props) {
                   setAiQuery('');
                   setLocation(null);
                 }}
-                className="text-sm text-teal-600 dark:text-teal-400"
+                className="min-h-[44px] text-sm font-medium text-teal-600 dark:text-teal-400"
               >
                 Dossiers partagés
               </button>
@@ -195,10 +314,10 @@ export default function PhoneFilesPage({ token }: Props) {
                     if (!e.target.value.trim()) setAiSearch(null);
                   }}
                   placeholder="Recherche IA (ex : facture PDF, photo...)"
-                  className="w-full bg-transparent py-2 text-sm outline-none"
+                  className="min-h-[44px] w-full bg-transparent py-2 text-sm outline-none"
                 />
               </div>
-              <Button type="submit" variant="secondary" disabled={aiSearching} className="shrink-0 px-3">
+              <Button type="submit" variant="secondary" disabled={aiSearching} className="min-h-[44px] shrink-0 px-3">
                 {aiSearching ? <Loader2 size={15} className="animate-spin" /> : 'Chercher'}
               </Button>
             </form>
@@ -220,7 +339,7 @@ export default function PhoneFilesPage({ token }: Props) {
             )}
 
             {location.path && !aiSearch && (
-              <Button variant="ghost" onClick={goUp} className="mb-2 px-2">
+              <Button variant="ghost" onClick={goUp} className="mb-2 min-h-[44px] px-3">
                 Dossier parent
               </Button>
             )}
@@ -232,45 +351,71 @@ export default function PhoneFilesPage({ token }: Props) {
             <ul className="divide-y divide-slate-100 dark:divide-slate-800">
               {displayedEntries.map((entry) => {
                 const reason = 'reason' in entry ? entry.reason : '';
+                const isLoadingPreview = previewLoadingPath === entry.path;
                 return (
-                  <li key={entry.path} className="flex items-center justify-between gap-2 py-3">
+                  <li key={entry.path} className="flex items-center justify-between gap-2 py-2.5">
                     {entry.type === 'folder' ? (
-                      <button
-                        type="button"
-                        onClick={() => open(entry)}
-                        className="flex min-w-0 flex-1 items-center gap-3 text-left"
-                      >
-                        <Folder size={20} className="shrink-0 text-amber-500" />
-                        <span className="min-w-0">
-                          <span className="block truncate font-medium">{entry.name}</span>
-                          {reason && <span className="block truncate text-xs text-teal-600">{reason}</span>}
-                        </span>
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => open(entry)}
+                          className="flex min-h-[44px] min-w-0 flex-1 items-center gap-3 text-left"
+                        >
+                          <Folder size={20} className="shrink-0 text-amber-500" />
+                          <span className="min-w-0">
+                            <span className="block truncate font-medium">{entry.name}</span>
+                            {reason && <span className="block truncate text-xs text-teal-600">{reason}</span>}
+                          </span>
+                        </button>
+                        <Button
+                          variant="secondary"
+                          onClick={() => void receiveFolder(entry)}
+                          disabled={busy}
+                          className="min-h-[44px] shrink-0 px-3"
+                          aria-label={`Télécharger le dossier ${entry.name}`}
+                        >
+                          <Download size={16} /> <span className="hidden sm:inline">Dossier</span>
+                        </Button>
+                      </>
                     ) : (
                       <>
-                        <div className="flex min-w-0 flex-1 items-center gap-3">
+                        <button
+                          type="button"
+                          onClick={() => void openPreview(entry)}
+                          className="flex min-h-[44px] min-w-0 flex-1 items-center gap-3 text-left"
+                        >
                           <File size={20} className="shrink-0 text-slate-400" />
                           <div className="min-w-0">
                             <p className="truncate font-medium">{entry.name}</p>
-                            <p className="text-xs text-slate-500">{formatBytes(entry.size)}</p>
+                            <p className="text-xs text-slate-500 tabular-nums">{formatBytes(entry.size)}</p>
                             {reason && <p className="truncate text-xs text-teal-600 dark:text-teal-300">{reason}</p>}
                           </div>
-                        </div>
+                        </button>
+                        <button
+                          type="button"
+                          title="Aperçu sans télécharger"
+                          onClick={() => void openPreview(entry)}
+                          disabled={isLoadingPreview}
+                          className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+                        >
+                          {isLoadingPreview ? <Loader2 size={18} className="animate-spin" /> : <Eye size={18} />}
+                        </button>
                         <button
                           type="button"
                           title="Résumer avec l'IA"
                           onClick={() => setAnalyzingEntry(entry)}
-                          className="shrink-0 rounded-xl p-2 text-teal-600 hover:bg-teal-50 dark:text-teal-400 dark:hover:bg-teal-500/10"
+                          className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl text-teal-600 hover:bg-teal-50 dark:text-teal-400 dark:hover:bg-teal-500/10"
                         >
                           <Sparkles size={18} />
                         </button>
                         <Button
                           variant="secondary"
-                          onClick={() => receive(entry)}
+                          onClick={() => void receiveFile(entry)}
                           disabled={busy}
-                          className="shrink-0 px-3"
+                          className="min-h-[44px] shrink-0 px-3"
+                          aria-label={`Télécharger ${entry.name}`}
                         >
-                          Télécharger
+                          <Download size={16} />
                         </Button>
                       </>
                     )}
@@ -292,6 +437,19 @@ export default function PhoneFilesPage({ token }: Props) {
           filePath={analyzingEntry.path}
           fileName={analyzingEntry.name}
           onClose={() => setAnalyzingEntry(null)}
+        />
+      )}
+
+      {previewTarget && (
+        <MediaPreviewModal
+          preview={previewTarget.preview}
+          downloading={busy}
+          onDownload={() => {
+            const target = previewTarget.entry;
+            setPreviewTarget(null);
+            void receiveFile(target);
+          }}
+          onClose={() => setPreviewTarget(null)}
         />
       )}
     </>

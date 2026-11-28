@@ -10,6 +10,7 @@ import { hashFile } from '../security/hash.js';
 import { findSharedFolder } from './settingsService.js';
 import { recordTransfer } from './historyService.js';
 import { OUTBOX_DIR, outboxPaths } from './outboxService.js';
+import { emitAllDevicesEvent, emitLocalEvent } from './realtimeService.js';
 
 const SESSIONS_DIR = path.join(DATA_DIR, 'sessions');
 const SHA256_PATTERN = /^[a-f0-9]{64}$/;
@@ -274,6 +275,8 @@ async function finalizeUpload(id, actor) {
     });
     await fs.rm(sessionPaths(id).meta, { force: true });
     logger.info('Fichier ajouté à la liste d\'envoi vers les téléphones', { uploadId: id, name: meta.name, size: meta.size });
+    emitLocalEvent('outbox:updated', { action: 'added', id });
+    emitAllDevicesEvent('outbox:updated', { action: 'added', id });
     return { status: 'completed', fileName: meta.name, sha256: meta.sha256 };
   }
 
@@ -308,6 +311,10 @@ async function finalizeUpload(id, actor) {
     startedAt: meta.createdAt,
   });
   logger.info('Fichier reçu', { uploadId: id, name: finalName, size: meta.size, deviceId: meta.actorId });
+  emitLocalEvent('files:updated', { rootId: meta.rootId });
+  emitLocalEvent('history:updated', { direction: 'android_to_pc' });
+  emitAllDevicesEvent('files:updated', { rootId: meta.rootId });
+  emitAllDevicesEvent('history:updated', { direction: 'android_to_pc' });
   return { status: 'completed', fileName: finalName, sha256: meta.sha256 };
 }
 

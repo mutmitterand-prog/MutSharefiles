@@ -3,6 +3,7 @@ import { ArrowLeftRight, Cpu, FolderOpen, History, Home, Settings, Smartphone } 
 import { AppShell, type NavItem } from '@/components/AppShell';
 import { Button, Modal } from '@/components/ui';
 import { usePolling } from '@/hooks/usePolling';
+import { useRealtimeEvents } from '@/hooks/useRealtimeEvents';
 import { useTheme } from '@/hooks/useTheme';
 import { apiRequest } from '@/services/api';
 import type { PairingRequest } from '@/types';
@@ -27,9 +28,15 @@ const NAV: NavItem<PcPage>[] = [
 export default function PcApp() {
   const [page, setPage] = useState<PcPage>('home');
   const { theme, toggleTheme } = useTheme();
-  const requests = usePolling(() => apiRequest<{ items: PairingRequest[] }>('/api/local/pairing/requests'), 2000);
+  const requests = usePolling(() => apiRequest<{ items: PairingRequest[] }>('/api/local/pairing/requests'), 4000);
   const [handled, setHandled] = useState<string[]>([]);
   const incoming = requests.data?.items.find((item) => !handled.includes(item.id));
+
+  useRealtimeEvents('/api/local/events', null, (eventName) => {
+    if (eventName === 'pairing:request' || eventName === 'pairing:decided') {
+      void requests.refresh();
+    }
+  });
 
   const decide = async (id: string, accept: boolean) => {
     setHandled((current) => [...current, id]);

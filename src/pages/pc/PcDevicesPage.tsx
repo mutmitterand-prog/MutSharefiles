@@ -2,13 +2,20 @@ import { useState } from 'react';
 import { Smartphone, Unplug } from 'lucide-react';
 import { Badge, Button, Card, EmptyState, Modal, PageHeader } from '@/components/ui';
 import { usePolling } from '@/hooks/usePolling';
+import { useRealtimeEvents } from '@/hooks/useRealtimeEvents';
 import { apiRequest, formatDate } from '@/services/api';
 import type { Device } from '@/types';
 
 export default function PcDevicesPage() {
-  const devices = usePolling(() => apiRequest<{ items: Device[] }>('/api/local/devices'), 5000);
+  const devices = usePolling(() => apiRequest<{ items: Device[] }>('/api/local/devices'), 10000);
   const [target, setTarget] = useState<Device | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  useRealtimeEvents('/api/local/events', null, (eventName) => {
+    if (eventName === 'devices:updated' || eventName === 'pairing:decided') {
+      void devices.refresh();
+    }
+  });
 
   const revoke = async () => {
     if (!target) return;

@@ -1,6 +1,7 @@
 import { History } from 'lucide-react';
 import { Badge, Card, EmptyState, PageHeader } from '@/components/ui';
 import { usePolling } from '@/hooks/usePolling';
+import { useRealtimeEvents } from '@/hooks/useRealtimeEvents';
 import { apiRequest, formatBytes, formatDate } from '@/services/api';
 import type { HistoryEntry } from '@/types';
 
@@ -21,7 +22,14 @@ const STATUS_TONE: Record<HistoryEntry['status'], 'success' | 'error' | 'neutral
 };
 
 export default function PhoneHistoryPage({ token }: Props) {
-  const history = usePolling(() => apiRequest<{ items: HistoryEntry[] }>('/api/device/history', { token }), 5000, [token]);
+  const history = usePolling(() => apiRequest<{ items: HistoryEntry[] }>('/api/device/history', { token }), 12000, [token]);
+
+  useRealtimeEvents('/api/device/events', token, (eventName) => {
+    if (eventName === 'history:updated') {
+      void history.refresh();
+    }
+  });
+
   const items = history.data?.items ?? [];
 
   return (

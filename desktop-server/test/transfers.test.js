@@ -273,22 +273,6 @@ test('noms de fichiers : majuscules, chiffres et extensions conservés de bout e
   assert.equal(sha(await fs.readFile(path.join(sharedDir, name))), sha(data));
 });
 
-test('jumelage : le code est à usage unique et les tentatives erronées sont limitées', async () => {
-  const pairing = await call('POST', '/api/local/pairing/renew');
-  const token = new URL(pairing.json.url).searchParams.get('pair');
-  const first = await call('POST', '/api/pairing/requests', { body: { token, deviceName: 'Tel Un' } });
-  assert.equal(first.status, 201);
-  const reuse = await call('POST', '/api/pairing/requests', { body: { token, deviceName: 'Tel Deux' } });
-  assert.equal(reuse.status, 401);
-  let last;
-  for (let i = 0; i < 10; i += 1) {
-    last = await call('POST', '/api/pairing/requests', { body: { token: `faux-${i}`, deviceName: 'Pirate' } });
-  }
-  assert.equal(last.status, 429);
-});
-
-// ---------------------------------------------------------------- Phase 2 : reprise de téléchargement (Range)
-
 test('téléchargement : reprise par plage (Range) et vérification SHA-256 du fichier reconstitué', async () => {
   const token = globalThis.deviceToken2;
   const data = crypto.randomBytes(3 * 1024 * 1024 + 123);
@@ -312,3 +296,126 @@ test('info : le serveur annonce les tailles de bloc configurables', async () => 
   assert.ok(info.json.maxChunkBytes >= 1024 * 1024);
   assert.ok(info.json.defaultChunkBytes <= info.json.maxChunkBytes);
 });
+
+// ---------------------------------------------------------------- Phase 3 : arborescence dossier, aperçu inline & SSE
+
+test('arborescence récursive (/api/device/files/tree) avec isolation des liens externes', async () => {
+  const token = globalThis.deviceToken2;
+  const subDir = path.join(sharedDir, 'Album', 'Juin');
+  await fs.mkdir(subDir, { recursive: true });
+  await fs.writeFile(path.join(subDir, 'note.txt'), 'bonjour');
+  await fs.writeFile(path.join(sharedDir, 'Album', 'cover.jpg'), Buffer.from([1, 2, 3, 4]));
+
+  const outsideFile = path.join(dataDir, 'tree-secret.txt');
+  await fs.writeFile(outsideFile, 'confidentiel');
+  const linkPath = path.join(sharedDir, 'Album', 'fuite.txt');
+  try {
+    await fs.symlink(outsideFile, linkPath, 'file');
+  } catch (error) {
+    if (!['EPERM', 'EACCES', 'ENOTSUP'].includes(error?.code)) throw error;
+  }
+
+  const tree = await call('GET', '/api/device/files/tree?root=partage&path=Album', { token });
+  assert.equal(tree.status, 200, tree.text);
+  assert.equal(tree.json.folderName, 'Album');
+  const paths = tree.json.files.map((f) => f.path);
+  assert.ok(paths.includes('Album/cover.jpg'));
+  assert.ok(paths.includes('Album/Juin/note.txt'));
+  assert.ok(!paths.some((p) => p.includes('fuite.txt')));
+  const nested = tree.json.files.find((f) => f.name === 'note.txt');
+  assert.equal(nested.relativeDir, 'Juin');
+  assert.equal(nested.size, 7);
+
+  const traversal = await call('GET', '/api/device/files/tree?root=partage&path=..%2F', { token });
+  assert.equal(traversal.status, 400);
+});
+
+test('aperçu inline (/api/device/previews + /api/preview/:token) : MIME, Range 206 et cloisonnement', async () => {
+  const token = globalThis.deviceToken2;
+  const payload = crypto.randomBytes(512 * 1024 + 99);
+  await fs.writeFile(path.join(sharedDir, 'clip.mp4'), payload);
+
+  const ticket = await call('POST', '/api/device/previews', {
+    token,
+    body: { source: 'folder', root: 'partage', path: 'clip.mp4' },
+  });
+  assert.equal(ticket.status, 201, ticket.text);
+  assert.match(ticket.json.url, /^\/api\/preview\//);
+  assert.equal(ticket.json.mimeType, 'video/mp4');
+
+  const previewToken = ticket.json.url.split('/').pop();
+  const wrongEndpoint = await fetch(`${BASE}/api/download/${previewToken}`);
+  assert.equal(wrongEndpoint.status, 404);
+
+  const partial = await fetch(`${BASE}${ticket.json.url}`, { headers: { Range: 'bytes=0-1023' } });
+  assert.equal(partial.status, 206);
+  assert.equal(partial.headers.get('content-type'), 'video/mp4');
+  assert.match(partial.headers.get('content-disposition') ?? '', /^inline;/);
+  assert.equal(partial.headers.get('x-content-type-options'), 'nosniff');
+  const bytes = Buffer.from(await partial.arrayBuffer());
+  assert.equal(bytes.length, 1024);
+  assert.equal(sha(bytes), sha(payload.subarray(0, 1024)));
+});
+
+test('temps réel SSE (/api/device/events) : notification immédiate de révocation', async () => {
+  const pairing = await call('POST', '/api/local/pairing/renew');
+  const pairToken = new URL(pairing.json.url).searchParams.get('pair');
+  const reqRes = await call('POST', '/api/pairing/requests', { body: { token: pairToken, deviceName: 'Tel SSE' } });
+  assert.equal(reqRes.status, 201, reqRes.text);
+  await call('POST', `/api/local/pairing/requests/${reqRes.json.id}/decision`, { body: { accept: true } });
+  const claim = await call('GET', `/api/pairing/requests/${reqRes.json.id}`);
+  const devToken = claim.json.deviceToken;
+  const devId = claim.json.device.id;
+
+  const controller = new AbortController();
+  const sseRes = await fetch(`${BASE}/api/device/events`, {
+    headers: { Authorization: `Bearer ${devToken}`, Accept: 'text/event-stream' },
+    signal: controller.signal,
+  });
+  assert.equal(sseRes.status, 200);
+
+  const reader = sseRes.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+
+  const revokePromise = new Promise((resolve) => setTimeout(resolve, 80)).then(() =>
+    call('DELETE', `/api/local/devices/${devId}`)
+  );
+
+  const deadline = Date.now() + 4000;
+  let sawRevoked = false;
+  try {
+    while (Date.now() < deadline && !sawRevoked) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      if (buffer.includes('event: device:revoked')) {
+        sawRevoked = true;
+      }
+    }
+  } finally {
+    controller.abort();
+    await revokePromise;
+  }
+
+  assert.ok(sawRevoked, `Événement device:revoked absent du flux SSE : ${buffer}`);
+  const after = await call('GET', '/api/device/ping', { token: devToken });
+  assert.equal(after.status, 401);
+});
+
+// Exécuté en dernier : sature volontairement la limite anti-bruteforce du jumelage pour 127.0.0.1.
+test('jumelage : le code est à usage unique et les tentatives erronées sont limitées', async () => {
+  const pairing = await call('POST', '/api/local/pairing/renew');
+  const token = new URL(pairing.json.url).searchParams.get('pair');
+  const first = await call('POST', '/api/pairing/requests', { body: { token, deviceName: 'Tel Un' } });
+  assert.equal(first.status, 201);
+  const reuse = await call('POST', '/api/pairing/requests', { body: { token, deviceName: 'Tel Deux' } });
+  assert.equal(reuse.status, 401);
+  let last;
+  for (let i = 0; i < 10; i += 1) {
+    last = await call('POST', '/api/pairing/requests', { body: { token: `faux-${i}`, deviceName: 'Pirate' } });
+  }
+  assert.equal(last.status, 429);
+});
+
+

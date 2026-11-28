@@ -4,13 +4,16 @@ import android.Manifest;
 import android.content.ActivityNotFoundException;
 import android.content.ContentResolver;
 import android.content.ContentValues;
+import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
 import android.provider.MediaStore;
 import android.webkit.MimeTypeMap;
 import androidx.core.content.FileProvider;
+import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
@@ -21,6 +24,7 @@ import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -30,9 +34,10 @@ import java.net.NoRouteToHostException;
 import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.net.UnknownHostException;
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 
-/** Sonde réseau, navigation locale et téléchargement natifs dans le processus de l'app (avec WifiBinder, sans Internet). */
+/** Sonde réseau, navigation locale, session partagée et téléchargement avec reprise natifs (WifiBinder, sans Internet). */
 @CapacitorPlugin(
     name = "Lan",
     permissions = {
@@ -40,12 +45,20 @@ import java.security.MessageDigest;
     }
 )
 public class LanPlugin extends Plugin {
+    private static final String PREF_PAIRED = "transfert_paired_pc";
+
     private volatile boolean downloading;
     private volatile boolean downloadCancelled;
     private volatile long downloadDone;
     private volatile long downloadTotal;
     private volatile long downloadSpeed;
     private volatile String downloadName = "";
+
+    private volatile boolean sharing;
+    private volatile boolean shareCancelled;
+    private volatile long shareDone;
+    private volatile long shareTotal;
+    private volatile String shareName = "";
 
     @PluginMethod
     public void ensureCameraPermission(PluginCall call) {
@@ -72,7 +85,7 @@ public class LanPlugin extends Plugin {
         String baseUrl = getBridge().getLocalUrl();
         if (baseUrl == null || baseUrl.isEmpty()) baseUrl = "https://localhost";
         String query = "";
-        if ("scan".equals(action) || "usb".equals(action)) {
+        if ("scan".equals(action) || "usb".equals(action) || "share".equals(action)) {
             query = "?action=" + action;
         }
         final String targetUrl = baseUrl + "/index.html" + query;
@@ -82,6 +95,292 @@ public class LanPlugin extends Plugin {
             }
         });
         call.resolve();
+    }
+
+    @PluginMethod
+    public void savePairedPc(PluginCall call) {
+        String origin = call.getString("origin", "");
+        String token = call.getString("token", "");
+        String computerName = call.getString("computerName", "");
+        if (origin == null || origin.isEmpty() || token == null || token.isEmpty()) {
+            call.reject("Informations du PC incomplètes.");
+            return;
+        }
+        SharedPreferences prefs = getContext().getSharedPreferences(PREF_PAIRED, Context.MODE_PRIVATE);
+        prefs.edit()
+            .putString("origin", origin)
+            .putString("token", token)
+            .putString("computerName", computerName == null ? "" : computerName)
+            .apply();
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void getPairedPc(PluginCall call) {
+        SharedPreferences prefs = getContext().getSharedPreferences(PREF_PAIRED, Context.MODE_PRIVATE);
+        String origin = prefs.getString("origin", "");
+        String token = prefs.getString("token", "");
+        String computerName = prefs.getString("computerName", "");
+        JSObject out = new JSObject();
+        boolean has = !origin.isEmpty() && !token.isEmpty();
+        out.put("paired", has);
+        if (has) {
+            out.put("origin", origin);
+            out.put("token", token);
+            out.put("computerName", computerName);
+        }
+        call.resolve(out);
+    }
+
+    @PluginMethod
+    public void clearPairedPc(PluginCall call) {
+        getContext().getSharedPreferences(PREF_PAIRED, Context.MODE_PRIVATE).edit().clear().apply();
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void getPendingShares(PluginCall call) {
+        File dir = new File(getContext().getCacheDir(), "shared-incoming");
+        JSArray items = new JSArray();
+        if (dir.exists() && dir.isDirectory()) {
+            File[] files = dir.listFiles();
+            if (files != null) {
+                for (File f : files) {
+                    if (!f.isFile()) continue;
+                    JSObject item = new JSObject();
+                    item.put("name", f.getName());
+                    item.put("size", f.length());
+                    item.put("mimeType", mimeFor(f.getName()));
+                    item.put("filePath", f.getAbsolutePath());
+                    items.put(item);
+                }
+            }
+        }
+        JSObject out = new JSObject();
+        out.put("items", items);
+        call.resolve(out);
+    }
+
+    @PluginMethod
+    public void clearPendingShares(PluginCall call) {
+        File dir = new File(getContext().getCacheDir(), "shared-incoming");
+        if (dir.exists()) {
+            File[] files = dir.listFiles();
+            if (files != null) {
+                for (File f : files) f.delete();
+            }
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void shareProgress(PluginCall call) {
+        JSObject out = new JSObject();
+        out.put("sharing", sharing);
+        out.put("done", shareDone);
+        out.put("total", shareTotal);
+        out.put("name", shareName);
+        call.resolve(out);
+    }
+
+    @PluginMethod
+    public void cancelShareUpload(PluginCall call) {
+        shareCancelled = true;
+        call.resolve();
+    }
+
+    private static String httpJson(String rawUrl, String method, String token, String jsonBody) throws IOException {
+        HttpURLConnection c = (HttpURLConnection) new URL(rawUrl).openConnection();
+        try {
+            c.setRequestMethod(method);
+            c.setConnectTimeout(15000);
+            c.setReadTimeout(30000);
+            c.setUseCaches(false);
+            if (token != null && !token.isEmpty()) c.setRequestProperty("Authorization", "Bearer " + token);
+            if (jsonBody != null) {
+                byte[] bytes = jsonBody.getBytes(StandardCharsets.UTF_8);
+                c.setDoOutput(true);
+                c.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                try (OutputStream os = c.getOutputStream()) { os.write(bytes); }
+            }
+            int status = c.getResponseCode();
+            InputStream in = status >= 400 ? c.getErrorStream() : c.getInputStream();
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            if (in != null) {
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) >= 0) baos.write(buf, 0, n);
+                in.close();
+            }
+            String resp = baos.toString("UTF-8");
+            if (status < 200 || status >= 300) throw new IOException("Erreur PC (HTTP " + status + ")");
+            return resp;
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    @PluginMethod
+    public void sendSharedFilesToPc(final PluginCall call) {
+        if (sharing) { call.reject("Un envoi est déjà en cours."); return; }
+        final String origin = call.getString("origin", "");
+        final String deviceToken = call.getString("deviceToken", "");
+        final String requestedRootId = call.getString("rootId", "");
+        if (origin.isEmpty() || deviceToken.isEmpty()) {
+            call.reject("PC non associé.");
+            return;
+        }
+        File dir = new File(getContext().getCacheDir(), "shared-incoming");
+        final java.util.List<File> files = new java.util.ArrayList<>();
+        long total = 0;
+        if (dir.exists() && dir.isDirectory()) {
+            File[] raw = dir.listFiles();
+            if (raw != null) {
+                for (File f : raw) {
+                    if (f.isFile()) { files.add(f); total += f.length(); }
+                }
+            }
+        }
+        if (files.isEmpty()) { call.reject("Aucun fichier partagé à envoyer."); return; }
+
+        sharing = true;
+        shareCancelled = false;
+        shareDone = 0;
+        shareTotal = total;
+        shareName = files.get(0).getName();
+        UsbTransferService.start(getContext(), "Envoi vers le PC", files.size() + " fichier(s)");
+
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    String rootId = requestedRootId;
+                    if (rootId == null || rootId.isEmpty()) {
+                        org.json.JSONObject rootsJson = new org.json.JSONObject(httpJson(origin + "/api/device/roots", "GET", deviceToken, null));
+                        org.json.JSONArray arr = rootsJson.optJSONArray("items");
+                        if (arr == null || arr.length() == 0) throw new IOException("Aucun dossier partagé sur le PC.");
+                        rootId = arr.getJSONObject(0).getString("id");
+                    }
+                    long accumulated = 0;
+                    byte[] buf = new byte[1024 * 1024];
+                    for (File f : files) {
+                        if (shareCancelled) throw new IOException("Envoi annulé");
+                        shareName = f.getName();
+                        long fileSize = f.length();
+                        MessageDigest sha = MessageDigest.getInstance("SHA-256");
+                        try (FileInputStream in = new FileInputStream(f)) {
+                            int n;
+                            while ((n = in.read(buf)) >= 0) {
+                                if (shareCancelled) throw new IOException("Envoi annulé");
+                                sha.update(buf, 0, n);
+                            }
+                        }
+                        org.json.JSONObject body = new org.json.JSONObject();
+                        body.put("name", safeName(f.getName()));
+                        body.put("size", fileSize);
+                        body.put("sha256", toHex(sha.digest()));
+                        body.put("rootId", rootId);
+                        body.put("policy", "rename");
+
+                        org.json.JSONObject session = new org.json.JSONObject(httpJson(origin + "/api/device/uploads", "POST", deviceToken, body.toString()));
+                        String uploadId = session.getString("id");
+                        long offset = session.optLong("offset", 0L);
+
+                        try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(f, "r")) {
+                            raf.seek(offset);
+                            while (offset < fileSize) {
+                                if (shareCancelled) throw new IOException("Envoi annulé");
+                                int want = (int) Math.min(buf.length, fileSize - offset);
+                                int read = raf.read(buf, 0, want);
+                                if (read <= 0) break;
+                                HttpURLConnection up = (HttpURLConnection) new URL(origin + "/api/device/uploads/" + uploadId + "/chunk?offset=" + offset).openConnection();
+                                try {
+                                    up.setRequestMethod("PATCH");
+                                    up.setConnectTimeout(15000);
+                                    up.setReadTimeout(30000);
+                                    up.setDoOutput(true);
+                                    up.setFixedLengthStreamingMode(read);
+                                    up.setRequestProperty("Authorization", "Bearer " + deviceToken);
+                                    up.setRequestProperty("Content-Type", "application/octet-stream");
+                                    try (OutputStream os = up.getOutputStream()) { os.write(buf, 0, read); }
+                                    int st = up.getResponseCode();
+                                    if (st < 200 || st >= 300) throw new IOException("Bloc refusé par le PC (HTTP " + st + ")");
+                                    offset += read;
+                                    shareDone = accumulated + offset;
+                                } finally {
+                                    up.disconnect();
+                                }
+                            }
+                        }
+                        httpJson(origin + "/api/device/uploads/" + uploadId + "/complete", "POST", deviceToken, "{}");
+                        accumulated += fileSize;
+                        shareDone = accumulated;
+                        f.delete();
+                    }
+                    JSObject res = new JSObject();
+                    res.put("files", files.size());
+                    res.put("bytes", accumulated);
+                    call.resolve(res);
+                } catch (Exception e) {
+                    call.reject("Envoi vers le PC impossible : " + e.getMessage());
+                } finally {
+                    sharing = false;
+                    UsbTransferService.stop(getContext());
+                }
+            }
+        }, "lan-send-shared").start();
+    }
+
+    @PluginMethod
+    public void pcRequest(final PluginCall call) {
+        final String rawUrl = call.getString("url");
+        final String method = call.getString("method", "GET");
+        final String token = call.getString("token", "");
+        final String body = call.getString("body", null);
+        if (rawUrl == null || rawUrl.isEmpty()) { call.reject("URL manquante"); return; }
+        new Thread(new Runnable() {
+            @Override public void run() {
+                HttpURLConnection c = null;
+                try {
+                    URL url = new URL(rawUrl);
+                    if (!"http".equals(url.getProtocol()) && !"https".equals(url.getProtocol())) {
+                        throw new IllegalArgumentException("Protocole invalide");
+                    }
+                    c = (HttpURLConnection) url.openConnection();
+                    c.setRequestMethod(method);
+                    c.setConnectTimeout(8000);
+                    c.setReadTimeout(15000);
+                    c.setUseCaches(false);
+                    if (token != null && !token.isEmpty()) {
+                        c.setRequestProperty("Authorization", "Bearer " + token);
+                    }
+                    if (body != null) {
+                        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+                        c.setDoOutput(true);
+                        c.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                        try (OutputStream os = c.getOutputStream()) { os.write(bytes); }
+                    }
+                    int status = c.getResponseCode();
+                    InputStream in = status >= 400 ? c.getErrorStream() : c.getInputStream();
+                    String respBody = "";
+                    if (in != null) {
+                        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                        byte[] buf = new byte[8192];
+                        int n;
+                        while ((n = in.read(buf)) > 0 && baos.size() < 2 * 1024 * 1024) baos.write(buf, 0, n);
+                        in.close();
+                        respBody = baos.toString("UTF-8");
+                    }
+                    JSObject out = new JSObject();
+                    out.put("status", status);
+                    out.put("body", respBody);
+                    call.resolve(out);
+                } catch (Exception e) {
+                    call.reject(e.getMessage() != null ? e.getMessage() : "Erreur réseau PC");
+                } finally {
+                    if (c != null) c.disconnect();
+                }
+            }
+        }, "lan-pc-req").start();
     }
 
     @PluginMethod
@@ -116,11 +415,7 @@ public class LanPlugin extends Plugin {
                     out.put("ok", false);
                     out.put("reason", "timeout");
                     out.put("message", String.valueOf(e.getMessage()));
-                } catch (NoRouteToHostException e) {
-                    out.put("ok", false);
-                    out.put("reason", "unreachable");
-                    out.put("message", String.valueOf(e.getMessage()));
-                } catch (UnknownHostException e) {
+                } catch (NoRouteToHostException | UnknownHostException e) {
                     out.put("ok", false);
                     out.put("reason", "unreachable");
                     out.put("message", String.valueOf(e.getMessage()));
@@ -141,13 +436,26 @@ public class LanPlugin extends Plugin {
         }, "lan-probe").start();
     }
 
-    private static String safeName(String name) {
+    static String safeName(String name) {
         String n = (name == null ? "fichier" : name).replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_").trim();
         if (n.isEmpty() || n.equals(".") || n.equals("..")) n = "fichier";
         return n.length() > 200 ? n.substring(0, 200) : n;
     }
 
-    private static String mimeFor(String name) {
+    private static String safeSubFolder(String rawSub) {
+        if (rawSub == null || rawSub.trim().isEmpty()) return "";
+        String[] rawParts = rawSub.split("[/\\\\]+");
+        StringBuilder sb = new StringBuilder();
+        for (String p : rawParts) {
+            String trimmed = p.trim();
+            if (trimmed.isEmpty() || trimmed.equals(".") || trimmed.equals("..")) continue;
+            if (sb.length() > 0) sb.append('/');
+            sb.append(safeName(trimmed));
+        }
+        return sb.toString();
+    }
+
+    static String mimeFor(String name) {
         int dot = name.lastIndexOf('.');
         String ext = dot > 0 ? name.substring(dot + 1).toLowerCase() : "";
         switch (ext) {
@@ -215,6 +523,7 @@ public class LanPlugin extends Plugin {
         }
         final String rawUrl = call.getString("url");
         final String name = safeName(call.getString("fileName", "fichier"));
+        final String subFolder = safeSubFolder(call.getString("subFolder", ""));
         final long expectedSize = call.getData().optLong("expectedSize", -1L);
         final String expectedSha = call.getString("expectedSha256", "");
         if (rawUrl == null || rawUrl.isEmpty()) {
@@ -231,78 +540,130 @@ public class LanPlugin extends Plugin {
 
         new Thread(new Runnable() {
             @Override public void run() {
-                HttpURLConnection conn = null;
                 ContentResolver cr = getContext().getContentResolver();
                 Uri target = null;
                 File legacy = null;
+                File partFile = null;
                 try {
                     URL url = new URL(rawUrl);
                     if (!"http".equals(url.getProtocol()) && !"https".equals(url.getProtocol())) {
                         throw new IOException("Protocole de téléchargement invalide");
                     }
-                    conn = (HttpURLConnection) url.openConnection();
-                    conn.setConnectTimeout(15000);
-                    conn.setReadTimeout(30000);
-                    conn.setUseCaches(false);
-                    int status = conn.getResponseCode();
-                    if (status < 200 || status >= 300) {
-                        throw new IOException("Le PC a refusé le téléchargement (HTTP " + status + ").");
-                    }
-                    long contentLength = conn.getContentLengthLong();
-                    if (downloadTotal <= 0 && contentLength > 0) {
-                        downloadTotal = contentLength;
-                    }
-
-                    String mime = mimeFor(name);
-                    OutputStream out;
-                    if (Build.VERSION.SDK_INT >= 29) {
-                        ContentValues values = new ContentValues();
-                        values.put(MediaStore.Downloads.DISPLAY_NAME, name);
-                        values.put(MediaStore.Downloads.MIME_TYPE, mime);
-                        values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/TRANSFERT");
-                        values.put(MediaStore.Downloads.IS_PENDING, 1);
-                        target = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
-                        if (target == null) throw new IOException("Impossible de créer le fichier dans Téléchargements.");
-                        out = cr.openOutputStream(target);
-                    } else {
-                        File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "TRANSFERT");
-                        if (!dir.exists() && !dir.mkdirs()) throw new IOException("Impossible de créer le dossier Téléchargements/TRANSFERT.");
-                        legacy = uniqueFile(dir, name);
-                        out = new FileOutputStream(legacy);
-                    }
-                    if (out == null) throw new IOException("Flux d'écriture indisponible.");
-
-                    MessageDigest sha = MessageDigest.getInstance("SHA-256");
+                    partFile = File.createTempFile("lan-part-", ".tmp", getContext().getCacheDir());
                     long received = 0;
+                    int retries = 0;
+                    final int maxRetries = 5;
                     long lastTick = System.currentTimeMillis();
                     long lastBytes = 0;
-                    try (InputStream in = conn.getInputStream(); OutputStream closeOut = out) {
-                        byte[] buf = new byte[256 * 1024];
-                        int n;
-                        while ((n = in.read(buf)) >= 0) {
-                            if (downloadCancelled) throw new IOException("Téléchargement annulé.");
-                            closeOut.write(buf, 0, n);
-                            sha.update(buf, 0, n);
-                            received += n;
-                            downloadDone = received;
-                            long now = System.currentTimeMillis();
-                            if (now - lastTick >= 350) {
-                                downloadSpeed = ((received - lastBytes) * 1000L) / Math.max(1L, now - lastTick);
-                                lastTick = now;
-                                lastBytes = received;
+
+                    while (true) {
+                        if (downloadCancelled) throw new IOException("Téléchargement annulé.");
+                        HttpURLConnection conn = null;
+                        try {
+                            conn = (HttpURLConnection) url.openConnection();
+                            conn.setConnectTimeout(15000);
+                            conn.setReadTimeout(30000);
+                            conn.setUseCaches(false);
+                            if (received > 0) {
+                                conn.setRequestProperty("Range", "bytes=" + received + "-");
                             }
+                            int status = conn.getResponseCode();
+                            if (status == 404) {
+                                throw new IOException("Lien de téléchargement expiré. Relancez le transfert.");
+                            }
+                            if (status < 200 || status >= 300) {
+                                throw new IOException("Le PC a refusé le téléchargement (HTTP " + status + ").");
+                            }
+                            boolean append = received > 0 && status == 206;
+                            if (received > 0 && status == 200) {
+                                received = 0;
+                                downloadDone = 0;
+                                lastBytes = 0;
+                            }
+                            if (!append) {
+                                long cl = conn.getContentLengthLong();
+                                if (downloadTotal <= 0 && cl > 0) downloadTotal = cl;
+                            }
+                            try (InputStream in = conn.getInputStream(); FileOutputStream partOut = new FileOutputStream(partFile, append)) {
+                                byte[] buf = new byte[256 * 1024];
+                                int n;
+                                while ((n = in.read(buf)) >= 0) {
+                                    if (downloadCancelled) throw new IOException("Téléchargement annulé.");
+                                    partOut.write(buf, 0, n);
+                                    received += n;
+                                    downloadDone = received;
+                                    retries = 0;
+                                    long now = System.currentTimeMillis();
+                                    if (now - lastTick >= 350) {
+                                        downloadSpeed = ((received - lastBytes) * 1000L) / Math.max(1L, now - lastTick);
+                                        lastTick = now;
+                                        lastBytes = received;
+                                    }
+                                }
+                                partOut.flush();
+                            }
+                            if (expectedSize >= 0 && received < expectedSize) {
+                                throw new IOException("Flux interrompu avant la fin (" + received + "/" + expectedSize + ")");
+                            }
+                            break;
+                        } catch (IOException ioErr) {
+                            if (downloadCancelled) throw ioErr;
+                            if (ioErr.getMessage() != null && (ioErr.getMessage().contains("HTTP ") || ioErr.getMessage().contains("expiré"))) {
+                                throw ioErr;
+                            }
+                            retries++;
+                            downloadSpeed = 0;
+                            if (retries > maxRetries) {
+                                throw new IOException("Connexion Wi-Fi perdue pendant le transfert.", ioErr);
+                            }
+                            try { Thread.sleep(Math.min(1000L * retries, 4000L)); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); throw new IOException("Téléchargement annulé."); }
+                        } finally {
+                            if (conn != null) conn.disconnect();
                         }
-                        closeOut.flush();
                     }
 
                     if (expectedSize >= 0 && received != expectedSize) {
                         throw new IOException("Fichier reçu incomplet (" + received + "/" + expectedSize + " octets).");
+                    }
+
+                    MessageDigest sha = MessageDigest.getInstance("SHA-256");
+                    try (FileInputStream checkIn = new FileInputStream(partFile)) {
+                        byte[] buf = new byte[256 * 1024];
+                        int n;
+                        while ((n = checkIn.read(buf)) >= 0) sha.update(buf, 0, n);
                     }
                     if (expectedSha != null && !expectedSha.isEmpty()) {
                         String actualSha = toHex(sha.digest());
                         if (!expectedSha.equalsIgnoreCase(actualSha)) {
                             throw new IOException("La vérification SHA-256 a échoué. Le fichier n'a pas été enregistré.");
                         }
+                    }
+
+                    String mime = mimeFor(name);
+                    String relFolder = subFolder.isEmpty() ? "TRANSFERT" : "TRANSFERT/" + subFolder;
+                    OutputStream out;
+                    if (Build.VERSION.SDK_INT >= 29) {
+                        ContentValues values = new ContentValues();
+                        values.put(MediaStore.Downloads.DISPLAY_NAME, name);
+                        values.put(MediaStore.Downloads.MIME_TYPE, mime);
+                        values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/" + relFolder);
+                        values.put(MediaStore.Downloads.IS_PENDING, 1);
+                        target = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                        if (target == null) throw new IOException("Impossible de créer le fichier dans Téléchargements.");
+                        out = cr.openOutputStream(target);
+                    } else {
+                        File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), relFolder);
+                        if (!dir.exists() && !dir.mkdirs()) throw new IOException("Impossible de créer le dossier Téléchargements/" + relFolder);
+                        legacy = uniqueFile(dir, name);
+                        out = new FileOutputStream(legacy);
+                    }
+                    if (out == null) throw new IOException("Flux d'écriture indisponible.");
+
+                    try (FileInputStream src = new FileInputStream(partFile); OutputStream closeOut = out) {
+                        byte[] buf = new byte[256 * 1024];
+                        int n;
+                        while ((n = src.read(buf)) >= 0) closeOut.write(buf, 0, n);
+                        closeOut.flush();
                     }
 
                     if (target != null) {
@@ -318,7 +679,7 @@ public class LanPlugin extends Plugin {
                     JSObject result = new JSObject();
                     result.put("name", name);
                     result.put("bytes", received);
-                    result.put("path", "Téléchargements/TRANSFERT");
+                    result.put("path", "Téléchargements/" + relFolder);
                     result.put("contentUri", contentUri);
                     result.put("mimeType", mime);
                     call.resolve(result);
@@ -327,7 +688,7 @@ public class LanPlugin extends Plugin {
                     if (legacy != null) legacy.delete();
                     call.reject(e.getMessage() != null ? e.getMessage() : "Le téléchargement a échoué.");
                 } finally {
-                    if (conn != null) conn.disconnect();
+                    if (partFile != null) partFile.delete();
                     downloading = false;
                 }
             }

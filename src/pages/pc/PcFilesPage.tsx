@@ -19,6 +19,7 @@ import {
 import { AiAnalyzeModal, AiOrganizeModal } from '@/components/AiModals';
 import { Button, Card, EmptyState, PageHeader } from '@/components/ui';
 import { usePolling } from '@/hooks/usePolling';
+import { useRealtimeEvents } from '@/hooks/useRealtimeEvents';
 import { apiRequest, formatBytes, formatDate } from '@/services/api';
 import type { AiSearchItem, AiSearchResult, FolderEntry, FolderListing, Overview, Settings } from '@/types';
 
@@ -42,6 +43,12 @@ export default function PcFilesPage() {
   const [showOrganize, setShowOrganize] = useState(false);
 
   const activeRoot = rootId ?? settings.data?.sharedFolders[0]?.id ?? null;
+
+  useRealtimeEvents('/api/local/events', null, (eventName) => {
+    if (eventName === 'files:updated') {
+      setRefreshKey((value) => value + 1);
+    }
+  });
 
   const listing = usePolling<FolderListing | null>(
     () =>

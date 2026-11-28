@@ -163,7 +163,7 @@ public final class ScsiBlockDevice implements BlockDevice {
         }
     }
 
-    private void runWithRetry(byte[] cdb, byte[] data, int off, int len, boolean in) throws IOException {
+    private synchronized void runWithRetry(byte[] cdb, byte[] data, int off, int len, boolean in) throws IOException {
         IOException failure = null;
         for (int attempt = 0; attempt < 5; attempt++) {
             try {
@@ -274,7 +274,7 @@ public final class ScsiBlockDevice implements BlockDevice {
         if (len > 0 && transferred < expected && in) throw new IOException("Données USB incomplètes (" + transferred + "/" + expected + ")");
     }
 
-    @Override public void readBlocks(long lba, int count, byte[] dst, int off) throws IOException {
+    @Override public synchronized void readBlocks(long lba, int count, byte[] dst, int off) throws IOException {
         if (lba < 0 || count <= 0 || lba + count > blockCount) throw new IOException("Lecture hors du support");
         int maxPerCmd = Math.min(240, Math.max(1, MAX_TRANSFER_BYTES / blockSize));
         int done = 0;
@@ -291,7 +291,7 @@ public final class ScsiBlockDevice implements BlockDevice {
         }
     }
 
-    @Override public void writeBlocks(long lba, int count, byte[] src, int off) throws IOException {
+    @Override public synchronized void writeBlocks(long lba, int count, byte[] src, int off) throws IOException {
         if (readOnly) throw new IOException("Le support USB est protégé en écriture.");
         if (lba < 0 || count <= 0 || lba + count > blockCount) throw new IOException("Écriture hors du support");
         int maxPerCmd = Math.min(240, Math.max(1, MAX_TRANSFER_BYTES / blockSize));
@@ -309,7 +309,7 @@ public final class ScsiBlockDevice implements BlockDevice {
         }
     }
 
-    @Override public void sync() throws IOException {
+    @Override public synchronized void sync() throws IOException {
         if (readOnly) return;
         try {
             command(new byte[]{0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0}, null, 0, 0, false);

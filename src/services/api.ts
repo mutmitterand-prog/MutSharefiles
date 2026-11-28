@@ -23,6 +23,13 @@ export function onUnauthorized(listener: () => void): () => void {
   };
 }
 
+export function triggerUnauthorized(): void {
+  deviceSession.clear();
+  for (const listener of unauthorizedListeners) {
+    listener();
+  }
+}
+
 export const deviceSession = {
   getToken: () => localStorage.getItem(TOKEN_KEY),
   getDeviceName: () => localStorage.getItem(DEVICE_NAME_KEY),

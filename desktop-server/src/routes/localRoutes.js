@@ -20,6 +20,7 @@ import { getFileMetadata, listFolder, mutateFile, searchFiles, resolveFileInFold
 import { deleteOutboxItem, listOutbox } from '../services/outboxService.js';
 import { listHistory } from '../services/historyService.js';
 import { getDiskSpace } from '../services/diskService.js';
+import { attachSseStream, emitAllDevicesEvent, emitLocalEvent } from '../services/realtimeService.js';
 import { createUploadRouter } from './transferRoutes.js';
 import {
   analyzeFileWithAi,
@@ -33,6 +34,10 @@ import { PORT } from '../config.js';
 export function createLocalRouter({ onShutdown }) {
   const router = Router();
   router.use(requireLocal);
+
+  router.get('/events', (req, res) => {
+    attachSseStream(req, res, { scope: 'local' });
+  });
 
   router.get('/overview', async (req, res) => {
     const settings = await getSettings();
@@ -110,7 +115,10 @@ export function createLocalRouter({ onShutdown }) {
 
   router.post('/files/operations', async (req, res) => {
     const { rootId, operation, ...payload } = req.body ?? {};
-    res.json(await mutateFile(String(rootId ?? ''), String(operation ?? ''), payload));
+    const out = await mutateFile(String(rootId ?? ''), String(operation ?? ''), payload);
+    emitLocalEvent('files:updated', { rootId });
+    emitAllDevicesEvent('files:updated', { rootId });
+    res.json(out);
   });
 
   router.get('/files/info', async (req, res) => {

@@ -3,6 +3,7 @@ import path from 'node:path';
 import { DATA_DIR } from '../config.js';
 import { readJson } from './jsonStore.js';
 import { ApiError } from '../security/ApiError.js';
+import { emitAllDevicesEvent, emitLocalEvent } from './realtimeService.js';
 
 export const OUTBOX_DIR = path.join(DATA_DIR, 'outbox');
 const ITEM_ID_PATTERN = /^[a-f0-9]{32}$/;
@@ -51,4 +52,6 @@ export async function deleteOutboxItem(id) {
   }
   await fs.rm(paths.payload, { force: true });
   await fs.rm(paths.meta, { force: true });
+  emitLocalEvent('outbox:updated', { action: 'deleted', id });
+  emitAllDevicesEvent('outbox:updated', { action: 'deleted', id });
 }

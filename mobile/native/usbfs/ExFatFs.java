@@ -642,4 +642,114 @@ public final class ExFatFs implements FileSystemReader, ChainReader.Fat {
         list(dir); // met à jour dirMetaMap pour ce nouveau sous-dossier
         return new FsEntry(finalName, true, clusterBytes, newCluster, clusterBytes, 1);
     }
+
+    private void clearClustersAllocated(List<Long> clusters) throws IOException {
+        if (clusters.isEmpty()) return;
+        byte[] bm = loadBitmap();
+        int minByte = Integer.MAX_VALUE;
+        int maxByte = -1;
+        for (long c : clusters) {
+            if (!valid(c)) continue;
+            long idx = c - 2;
+            int bi = (int) (idx >> 3);
+            int bit = (int) (idx & 7);
+            if (bi < bm.length) {
+                bm[bi] &= (byte) ~(1 << bit);
+                if (bi < minByte) minByte = bi;
+                if (bi > maxByte) maxByte = bi;
+            }
+        }
+        if (maxByte >= minByte) saveBitmapRange(bm, minByte, maxByte);
+    }
+
+    private void freeEntryChain(FsEntry entry) throws IOException {
+        if (!valid(entry.id)) return;
+        boolean contiguous = entry.flags == 1;
+        long len = entry.directory ? effectiveSize(entry) : entry.size;
+        List<Long> chain = chainFor(entry.id, contiguous, len);
+        clearClustersAllocated(chain);
+        if (!contiguous) {
+            for (long c : chain) {
+                writeFatEntry(c, 0L);
+            }
+        }
+    }
+
+    private int[] findEntrySetSpan(byte[] d, String targetName) {
+        for (int o = 0; o + 32 <= d.length; o += 32) {
+            int t = d[o] & 0xff;
+            if (t == 0x00) break;
+            if (t != 0x85) continue;
+            int secondary = d[o + 1] & 0xff;
+            if (secondary < 2 || o + 32 * (secondary + 1) > d.length) continue;
+            int s = o + 32;
+            if ((d[s] & 0xff) != 0xC0) continue;
+            int nameLen = d[s + 3] & 0xff;
+            StringBuilder name = new StringBuilder();
+            for (int k = 2; k <= secondary && name.length() < nameLen; k++) {
+                int e = o + 32 * k;
+                if ((d[e] & 0xff) != 0xC1) break;
+                int take = Math.min(15, nameLen - name.length());
+                name.append(new String(d, e + 2, take * 2, StandardCharsets.UTF_16LE));
+            }
+            if (name.toString().equals(targetName)) {
+                return new int[]{o / 32, (o / 32) + secondary};
+            }
+            o += 32 * secondary;
+        }
+        return null;
+    }
+
+    private void markEntrySetDeleted(FsEntry dir, byte[] d, int startSlot, int endSlotInclusive) throws IOException {
+        int effFlags = effectiveFlags(dir);
+        long effSize = effectiveSize(dir);
+        List<Long> chain = chainFor(dir.id, effFlags == 1, effSize);
+        for (int slot = startSlot; slot <= endSlotInclusive; slot++) {
+            int cIdx = (int) (((long) slot * 32) / clusterBytes);
+            int inCl = (int) (((long) slot * 32) % clusterBytes);
+            if (cIdx >= chain.size()) break;
+            byte clearedType = (byte) (d[slot * 32] & 0x7F);
+            src.write(offset(chain.get(cIdx)) + inCl, new byte[]{clearedType}, 0, 1);
+        }
+    }
+
+    @Override public synchronized void deleteEntry(FsEntry dir, FsEntry entry) throws IOException {
+        if (!canWrite()) throw new IOException(writeNotice());
+        if (!dir.directory) throw new IOException("Le parent n'est pas un dossier.");
+        if (entry.directory) {
+            for (FsEntry child : list(entry)) {
+                deleteEntry(entry, child);
+            }
+        }
+        byte[] d = readDir(dir);
+        int[] span = findEntrySetSpan(d, entry.name);
+        if (span == null) throw new IOException("Élément introuvable : " + entry.name);
+        markEntrySetDeleted(dir, d, span[0], span[1]);
+        freeEntryChain(entry);
+        dirMetaMap.remove(entry.id);
+        src.flush();
+    }
+
+    @Override public synchronized FsEntry renameEntry(FsEntry dir, FsEntry entry, String rawName) throws IOException {
+        if (!canWrite()) throw new IOException(writeNotice());
+        if (!dir.directory) throw new IOException("Le parent n'est pas un dossier.");
+        String clean = sanitizeName(rawName);
+        if (clean.equals(entry.name)) return entry;
+        for (FsEntry other : list(dir)) {
+            if (!other.name.equals(entry.name) && other.name.equalsIgnoreCase(clean)) {
+                throw new IOException("Un élément nommé « " + clean + " » existe déjà.");
+            }
+        }
+        byte[] d = readDir(dir);
+        int[] span = findEntrySetSpan(d, entry.name);
+        if (span == null) throw new IOException("Élément introuvable : " + entry.name);
+        markEntrySetDeleted(dir, d, span[0], span[1]);
+        long sizeForEntry = entry.directory ? effectiveSize(entry) : entry.size;
+        boolean contig = entry.flags == 1;
+        byte[] newSet = buildEntrySet(clean, entry.directory ? 0x0010 : 0x0020, entry.id, sizeForEntry, contig);
+        insertDirEntrySet(dir, newSet);
+        src.flush();
+        list(dir);
+        return new FsEntry(clean, entry.directory, sizeForEntry, entry.id, sizeForEntry, contig ? 1 : 0);
+    }
 }

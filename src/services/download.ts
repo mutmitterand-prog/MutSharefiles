@@ -31,6 +31,7 @@ interface LanPluginApi {
   download?: (opts: {
     url: string;
     fileName: string;
+    subFolder?: string;
     expectedSize?: number;
     expectedSha256?: string;
   }) => Promise<{ name: string; bytes: number; path: string; contentUri?: string; mimeType?: string }>;
@@ -145,6 +146,17 @@ function startNativeDownload(ticket: Ticket): void {
   link.remove();
 }
 
+export async function createPreviewTicket(
+  source: { source: 'outbox'; id: string } | { source: 'folder'; root: string; path: string },
+  token: string,
+): Promise<{ url: string; fileName: string; size: number; mimeType: string }> {
+  return apiRequest<{ url: string; fileName: string; size: number; mimeType: string }>('/api/device/previews', {
+    method: 'POST',
+    body: source,
+    token,
+  });
+}
+
 /**
  * Télécharge un fichier du PC sans le charger entièrement en mémoire lorsque le navigateur ou l'APK le permet,
  * avec reprise automatique (requêtes Range) après une coupure, pause, annulation, vitesse lissée et
@@ -155,6 +167,7 @@ export async function downloadToDevice(
   token: string,
   onProgress: (received: number, total: number, speedBytesPerSec: number) => void,
   control: DownloadControl = createDownloadControl(),
+  subFolder = '',
 ): Promise<DownloadOutcome> {
   let ticket = await requestTicket(source, token);
   const expected = { size: ticket.size, sha256: ticket.sha256 };
@@ -202,6 +215,7 @@ export async function downloadToDevice(
       const res = await lan.download({
         url: fullUrl,
         fileName: ticket.fileName,
+        subFolder,
         expectedSize: expected.size,
         expectedSha256: expected.sha256,
       });
@@ -373,3 +387,85 @@ export async function downloadToDevice(
     removeGlobalTransfer(transferId);
   }
 }
+
+export interface FolderTreeEntry {
+  path: string;
+  relativeDir: string;
+  name: string;
+  size: number;
+}
+
+export interface FolderDownloadProgress {
+  doneFiles: number;
+  totalFiles: number;
+  receivedBytes: number;
+  totalBytes: number;
+  currentFile: string;
+}
+
+export async function downloadFolderToDevice(
+  rootId: string,
+  folderPath: string,
+  folderName: string,
+  token: string,
+  onProgress: (progress: FolderDownloadProgress) => void,
+  control: DownloadControl = createDownloadControl(),
+): Promise<{ status: 'completed' | 'cancelled'; filesCount: number; folderName: string; truncated: boolean }> {
+  const tree = await apiRequest<{ files: FolderTreeEntry[]; totalBytes: number; truncated: boolean }>(
+    `/api/device/files/tree?root=${encodeURIComponent(rootId)}&path=${encodeURIComponent(folderPath)}`,
+    { token, signal: control.abort.signal },
+  );
+
+  const files = tree.files ?? [];
+  if (files.length === 0) {
+    return { status: 'completed', filesCount: 0, folderName, truncated: Boolean(tree.truncated) };
+  }
+
+  const cleanFolder = folderName.replace(/[\\/:*?"<>|]/g, '_').trim() || 'Dossier';
+  let completedBytes = 0;
+  let doneFiles = 0;
+
+  for (const file of files) {
+    if (control.cancelled) {
+      return { status: 'cancelled', filesCount: doneFiles, folderName: cleanFolder, truncated: Boolean(tree.truncated) };
+    }
+    const subFolder = file.relativeDir ? `${cleanFolder}/${file.relativeDir}` : cleanFolder;
+    onProgress({
+      doneFiles,
+      totalFiles: files.length,
+      receivedBytes: completedBytes,
+      totalBytes: tree.totalBytes,
+      currentFile: file.name,
+    });
+    const outcome = await downloadToDevice(
+      { source: 'folder', root: rootId, path: file.path },
+      token,
+      (received) => {
+        onProgress({
+          doneFiles,
+          totalFiles: files.length,
+          receivedBytes: completedBytes + received,
+          totalBytes: tree.totalBytes,
+          currentFile: file.name,
+        });
+      },
+      control,
+      subFolder,
+    );
+    if (outcome.status === 'cancelled') {
+      return { status: 'cancelled', filesCount: doneFiles, folderName: cleanFolder, truncated: Boolean(tree.truncated) };
+    }
+    completedBytes += file.size;
+    doneFiles += 1;
+  }
+
+  onProgress({
+    doneFiles,
+    totalFiles: files.length,
+    receivedBytes: tree.totalBytes,
+    totalBytes: tree.totalBytes,
+    currentFile: '',
+  });
+  return { status: 'completed', filesCount: doneFiles, folderName: cleanFolder, truncated: Boolean(tree.truncated) };
+}
+
