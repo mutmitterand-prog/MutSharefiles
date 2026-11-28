@@ -8,4 +8,5 @@ public interface BulkTransport {
     boolean resetRecovery();
     int maxPacket(boolean in);
     default int getMaxLun() { return 0; }
+    default boolean isConnected() { return true; }
 }

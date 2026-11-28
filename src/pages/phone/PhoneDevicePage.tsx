@@ -20,6 +20,11 @@ export default function PhoneDevicePage({ token, computerName, onDisconnect }: P
       deviceSession.clear();
       onDisconnect();
     } catch (err) {
+      if ((err as { status?: number })?.status === 401) {
+        deviceSession.clear();
+        onDisconnect();
+        return;
+      }
       setError(err instanceof Error ? err.message : 'La déconnexion a échoué.');
     }
   };

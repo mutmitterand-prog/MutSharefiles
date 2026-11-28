@@ -64,12 +64,21 @@ public final class ScsiBlockDevice implements BlockDevice {
 
     private void initLun(int maxLun) throws IOException {
         timeoutMs = INIT_TIMEOUT_MS;
-        // INQUIRY réveille de nombreux ponts USB-SATA avant TEST UNIT READY.
-        try {
-            byte[] inq = new byte[36];
-            command(new byte[]{0x12, 0, 0, 0, 36, 0}, inq, 0, 36, true);
-        } catch (IOException ignored) {
-            try { requestSense(); } catch (IOException ignored2) { /* non bloquant */ }
+        // INQUIRY réveille les ponts USB-NVMe/SATA (ex : RTL9201/RTL9210) avant TEST UNIT READY.
+        for (int i = 0; i < 3; i++) {
+            if (!t.isConnected()) {
+                throw new IOException("Le support USB s'est déconnecté (manque d'alimentation OTG ou câble instable). Un SSD NVMe/disque dur exige souvent un boîtier ou hub USB alimenté.");
+            }
+            try {
+                byte[] inq = new byte[36];
+                command(new byte[]{0x12, 0, 0, 0, 36, 0}, inq, 0, 36, true);
+                break;
+            } catch (ScsiFailure ignored) {
+                try { requestSense(); } catch (IOException ignored2) { /* non bloquant */ }
+                break;
+            } catch (IOException ignored) {
+                sleep(300);
+            }
         }
 
         long deadline = System.currentTimeMillis() + READY_WAIT_MS;
@@ -77,6 +86,9 @@ public final class ScsiBlockDevice implements BlockDevice {
         boolean ready = false;
         boolean startSent = false;
         while (!ready && System.currentTimeMillis() < deadline) {
+            if (!t.isConnected()) {
+                throw new IOException("Le support USB s'est déconnecté (manque d'alimentation OTG ou câble instable). Un SSD NVMe/disque dur exige souvent un boîtier ou hub USB alimenté.");
+            }
             try {
                 command(new byte[6], null, 0, 0, false);
                 ready = true;

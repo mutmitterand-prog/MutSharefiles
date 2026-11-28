@@ -198,9 +198,8 @@ public class UsbDirectPlugin extends Plugin {
                     synchronized (UsbDirectPlugin.this) { connection = c; }
                     if (!c.claimInterface(iface, true)) throw new IOException("Impossible de prendre le contrôle du support de stockage USB.");
                     synchronized (UsbDirectPlugin.this) { claimed = iface; }
-                    if (iface.getAlternateSetting() != 0) {
-                        c.setInterface(iface);
-                    }
+                    // Indispensable pour les ponts UASP/BOT (ex : Realtek RTL9201/RTL9210) afin de repasser de l'alt-setting 1 (UASP) à 0 (BOT).
+                    c.setInterface(iface);
                     UsbEndpoint in = null;
                     UsbEndpoint out = null;
                     for (int i = 0; i < iface.getEndpointCount(); i++) {
@@ -209,8 +208,12 @@ public class UsbDirectPlugin extends Plugin {
                         if (ep.getDirection() == UsbConstants.USB_DIR_IN) in = ep; else out = ep;
                     }
                     if (in == null || out == null) throw new IOException("Le support n'expose pas les canaux de transfert attendus.");
+                    AndroidTransport transport = new AndroidTransport(manager(), dev, c, iface, in, out);
+                    transport.clearHalt(true);
+                    transport.clearHalt(false);
+                    try { Thread.sleep(150); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
                     phase = "Support ouvert, démarrage…";
-                    ScsiBlockDevice block = new ScsiBlockDevice(new AndroidTransport(c, iface, in, out), new ScsiBlockDevice.StatusListener() {
+                    ScsiBlockDevice block = new ScsiBlockDevice(transport, new ScsiBlockDevice.StatusListener() {
                         @Override public void onStatus(String text) { phase = text; }
                     });
                     phase = "Analyse des partitions…";
@@ -646,13 +649,15 @@ public class UsbDirectPlugin extends Plugin {
     // ---- transport USB ------------------------------------------------------------------------
 
     private static final class AndroidTransport implements BulkTransport {
+        private final UsbManager m;
+        private final UsbDevice dev;
         private final UsbDeviceConnection c;
         private final UsbInterface iface;
         private final UsbEndpoint in;
         private final UsbEndpoint out;
 
-        AndroidTransport(UsbDeviceConnection c, UsbInterface iface, UsbEndpoint in, UsbEndpoint out) {
-            this.c = c; this.iface = iface; this.in = in; this.out = out;
+        AndroidTransport(UsbManager m, UsbDevice dev, UsbDeviceConnection c, UsbInterface iface, UsbEndpoint in, UsbEndpoint out) {
+            this.m = m; this.dev = dev; this.c = c; this.iface = iface; this.in = in; this.out = out;
         }
         @Override public int bulkOut(byte[] buf, int off, int len, int timeoutMs) { return c.bulkTransfer(out, buf, off, len, timeoutMs); }
         @Override public int bulkIn(byte[] buf, int off, int len, int timeoutMs) { return c.bulkTransfer(in, buf, off, len, timeoutMs); }
@@ -660,12 +665,21 @@ public class UsbDirectPlugin extends Plugin {
             UsbEndpoint ep = isIn ? in : out;
             c.controlTransfer(0x02, 0x01, 0, ep.getAddress(), null, 0, 1000);
         }
-        @Override public boolean resetRecovery() { return c.controlTransfer(0x21, 0xFF, 0, iface.getId(), null, 0, 2000) >= 0; }
+        @Override public boolean resetRecovery() {
+            boolean ok = c.controlTransfer(0x21, 0xFF, 0, iface.getId(), null, 0, 2000) >= 0;
+            try { Thread.sleep(100); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            return ok;
+        }
         @Override public int maxPacket(boolean isIn) { return (isIn ? in : out).getMaxPacketSize(); }
         @Override public int getMaxLun() {
             byte[] b = new byte[1];
             int r = c.controlTransfer(0xA1, 0xFE, 0, iface.getId(), b, 1, 1000);
+            if (r != 1) clearHalt(true);
             return r == 1 ? (b[0] & 0x0F) : 0;
+        }
+        @Override public boolean isConnected() {
+            if (m == null || dev == null) return true;
+            return m.getDeviceList().containsKey(dev.getDeviceName());
         }
     }
 }

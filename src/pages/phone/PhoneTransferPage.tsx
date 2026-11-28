@@ -135,6 +135,8 @@ function ReceiveFromPc({ token }: Props) {
         setNotice('Fichier volumineux : le téléchargement est confié au navigateur (voir la barre de notifications).');
       } else if (result === 'cancelled') {
         setNotice('Téléchargement annulé.');
+      } else {
+        setNotice(`Enregistré dans Téléchargements : ${item.name}`);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Le téléchargement a échoué.');

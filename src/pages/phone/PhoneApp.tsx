@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { ArrowLeftRight, FolderOpen, History, Home, Settings, Smartphone } from 'lucide-react';
 import { AppShell, type NavItem } from '@/components/AppShell';
 import { useTheme } from '@/hooks/useTheme';
-import { apiRequest, deviceSession } from '@/services/api';
+import { apiRequest, deviceSession, onUnauthorized } from '@/services/api';
 import PhonePairingPage from './PhonePairingPage';
 import PhoneUnpairedPage from './PhoneUnpairedPage';
 import PhoneHomePage from './PhoneHomePage';
@@ -31,6 +31,17 @@ export default function PhoneApp() {
   const [session, setSession] = useState<Session>({ status: 'checking' });
   const [pairToken] = useState(() => new URLSearchParams(window.location.search).get('pair'));
 
+  const disconnect = useCallback(() => {
+    deviceSession.clear();
+    setSession({ status: 'unpaired' });
+  }, []);
+
+  useEffect(() => {
+    return onUnauthorized(() => {
+      setSession({ status: 'unpaired' });
+    });
+  }, []);
+
   useEffect(() => {
     const token = deviceSession.getToken();
     if (!token) {
@@ -45,10 +56,24 @@ export default function PhoneApp() {
       });
   }, []);
 
-  const disconnect = () => {
-    deviceSession.clear();
-    setSession({ status: 'unpaired' });
-  };
+  useEffect(() => {
+    if (session.status !== 'paired') return;
+    const verify = () => {
+      apiRequest<{ computerName: string }>('/api/device/ping', { token: session.token }).catch(() => undefined);
+    };
+    const timer = window.setInterval(verify, 5000);
+    const onFocus = () => verify();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') verify();
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [session]);
 
   if (pairToken) {
     return (

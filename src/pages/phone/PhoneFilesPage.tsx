@@ -20,6 +20,7 @@ interface Location {
 export default function PhoneFilesPage({ token }: Props) {
   const [location, setLocation] = useState<Location | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [aiQuery, setAiQuery] = useState('');
   const [aiSearching, setAiSearching] = useState(false);
@@ -56,9 +57,13 @@ export default function PhoneFilesPage({ token }: Props) {
   const receive = async (entry: FolderEntry) => {
     if (!location) return;
     setError(null);
+    setNotice(null);
     setBusy(true);
     try {
-      await downloadToDevice({ source: 'folder', root: location.rootId, path: entry.path }, token, () => undefined);
+      const res = await downloadToDevice({ source: 'folder', root: location.rootId, path: entry.path }, token, () => undefined);
+      if (res === 'completed') {
+        setNotice(`Enregistré dans Téléchargements : ${entry.name}`);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Le téléchargement a échoué.');
     } finally {
@@ -100,6 +105,11 @@ export default function PhoneFilesPage({ token }: Props) {
       <PageHeader title="Fichiers" subtitle="Parcourez les dossiers partagés du PC et récupérez un fichier." />
       <div className="space-y-4">
         <ErrorBanner message={error} />
+        {notice && (
+          <div className="rounded-xl border border-teal-200 bg-teal-50 px-4 py-3 text-sm text-teal-800 dark:border-teal-500/30 dark:bg-teal-500/10 dark:text-teal-200">
+            {notice}
+          </div>
+        )}
         {!location ? (
           <Card>
             <h2 className="mb-3 font-semibold">Dossiers partagés</h2>

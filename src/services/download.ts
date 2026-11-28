@@ -27,6 +27,28 @@ type SavePickerWindow = Window & {
   showSaveFilePicker?: (options: { suggestedName: string }) => Promise<SaveFileHandle>;
 };
 
+interface LanPluginApi {
+  download?: (opts: {
+    url: string;
+    fileName: string;
+    expectedSize?: number;
+    expectedSha256?: string;
+  }) => Promise<{ name: string; bytes: number; path: string }>;
+  downloadProgress?: () => Promise<{
+    downloading: boolean;
+    done: number;
+    total: number;
+    speed: number;
+    name: string;
+  }>;
+  cancelDownload?: () => Promise<void>;
+}
+
+function getLanPlugin(): LanPluginApi | null {
+  const cap = (window as Window & { Capacitor?: { Plugins?: { Lan?: LanPluginApi } } }).Capacitor;
+  return cap?.Plugins?.Lan ?? null;
+}
+
 export interface DownloadControl {
   paused: boolean;
   cancelled: boolean;
@@ -44,7 +66,7 @@ const MAX_RETRIES = 6;
 // Au-delà, le téléchargement est confié au gestionnaire du navigateur (écriture directe sur le disque).
 const MEMORY_DOWNLOAD_LIMIT = 256 * 1024 * 1024;
 
-// Application Android (WebView) : les téléchargements passent par le gestionnaire d'Android.
+// Application Android (WebView) sans moteur natif : repli sur le navigateur.
 const IS_ANDROID_WEBVIEW = typeof navigator !== 'undefined' && /; wv\)/.test(navigator.userAgent);
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -63,7 +85,7 @@ function startNativeDownload(ticket: Ticket): void {
 }
 
 /**
- * Télécharge un fichier du PC sans le charger entièrement en mémoire lorsque le navigateur le permet,
+ * Télécharge un fichier du PC sans le charger entièrement en mémoire lorsque le navigateur ou l'APK le permet,
  * avec reprise automatique (requêtes Range) après une coupure, pause, annulation, vitesse lissée et
  * vérification SHA-256 avant l'enregistrement définitif.
  */
@@ -75,6 +97,63 @@ export async function downloadToDevice(
 ): Promise<DownloadResult> {
   let ticket = await requestTicket(source, token);
   const expected = { size: ticket.size, sha256: ticket.sha256 };
+
+  // Dans l'APK Android, téléchargement direct en flux dans le processus de l'app (WifiBinder, 100 % hors ligne).
+  const lan = getLanPlugin();
+  if (lan?.download) {
+    const transferId = `download-${crypto.randomUUID()}`;
+    upsertGlobalTransfer({
+      id: transferId,
+      direction: 'download',
+      fileName: ticket.fileName,
+      transferred: 0,
+      total: expected.size,
+      speed: 0,
+      status: 'active',
+    });
+
+    const onAbort = () => {
+      void lan.cancelDownload?.().catch(() => undefined);
+    };
+    control.abort.signal.addEventListener('abort', onAbort, { once: true });
+
+    const progressTimer = window.setInterval(() => {
+      if (!lan.downloadProgress) return;
+      void lan
+        .downloadProgress()
+        .then((p) => {
+          if (!p.downloading) return;
+          const total = p.total > 0 ? p.total : expected.size;
+          onProgress(p.done, total, p.speed);
+          patchGlobalTransfer(transferId, {
+            transferred: p.done,
+            total,
+            speed: p.speed,
+            status: 'active',
+          });
+        })
+        .catch(() => undefined);
+    }, 250);
+
+    try {
+      const fullUrl = new URL(ticket.url, window.location.origin).toString();
+      await lan.download({
+        url: fullUrl,
+        fileName: ticket.fileName,
+        expectedSize: expected.size,
+        expectedSha256: expected.sha256,
+      });
+      onProgress(expected.size, expected.size, 0);
+      return 'completed';
+    } catch (error) {
+      if (control.cancelled) return 'cancelled';
+      throw error instanceof Error ? error : new Error('Le téléchargement a échoué.');
+    } finally {
+      window.clearInterval(progressTimer);
+      control.abort.signal.removeEventListener('abort', onAbort);
+      removeGlobalTransfer(transferId);
+    }
+  }
 
   const picker = (window as SavePickerWindow).showSaveFilePicker;
   let writable: WritableFile | null = null;

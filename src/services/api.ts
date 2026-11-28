@@ -14,6 +14,15 @@ export class ApiError extends Error {
   }
 }
 
+const unauthorizedListeners = new Set<() => void>();
+
+export function onUnauthorized(listener: () => void): () => void {
+  unauthorizedListeners.add(listener);
+  return () => {
+    unauthorizedListeners.delete(listener);
+  };
+}
+
 export const deviceSession = {
   getToken: () => localStorage.getItem(TOKEN_KEY),
   getDeviceName: () => localStorage.getItem(DEVICE_NAME_KEY),
@@ -54,6 +63,12 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
 
   const data = await readBody(response);
   if (!response.ok) {
+    if (response.status === 401 && options.token) {
+      deviceSession.clear();
+      for (const listener of unauthorizedListeners) {
+        listener();
+      }
+    }
     const message =
       typeof data?.message === 'string'
         ? data.message

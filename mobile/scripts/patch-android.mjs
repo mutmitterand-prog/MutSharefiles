@@ -83,6 +83,8 @@ public class MainActivity extends BridgeActivity {
             String fileName = URLUtil.guessFileName(url, contentDisposition, mimeType);
             DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url));
             request.setTitle(fileName);
+            request.setAllowedOverMetered(true);
+            request.setAllowedOverRoaming(true);
             request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
             request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName);
             DownloadManager manager = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
@@ -410,8 +412,8 @@ if (!gradleDeps.includes('androidx.documentfile:documentfile')) {
 
 // --- build.gradle : version
 let gradle = fs.readFileSync(gradlePath, 'utf8');
-const versionName = process.env.APP_VERSION || '1.0.15';
-const versionCode = process.env.APP_VERSION_CODE || '15';
+const versionName = process.env.APP_VERSION || '1.0.16';
+const versionCode = process.env.APP_VERSION_CODE || '16';
 gradle = mustReplace(gradle, /versionCode \d+/, `versionCode ${versionCode}`, 'versionCode');
 gradle = mustReplace(gradle, /versionName "[^"]*"/, `versionName "${versionName}"`, 'versionName');
 fs.writeFileSync(gradlePath, gradle);
