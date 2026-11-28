@@ -20,18 +20,96 @@ function getBarcodeDetector(): NativeBarcodeDetector | null {
   }
 }
 
-async function decodeBitmap(file: File): Promise<ImageBitmap> {
-  try {
-    return await createImageBitmap(file, { imageOrientation: 'from-image' });
-  } catch {
-    return createImageBitmap(file);
+type DecodableImage = {
+  width: number;
+  height: number;
+  source: CanvasImageSource;
+  close: () => void;
+};
+
+async function decodeImage(file: File): Promise<DecodableImage> {
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
+      return { width: bmp.width, height: bmp.height, source: bmp, close: () => bmp.close() };
+    } catch {
+      try {
+        const bmp = await createImageBitmap(file);
+        return { width: bmp.width, height: bmp.height, source: bmp, close: () => bmp.close() };
+      } catch {
+        // Repli sur HTMLImageElement ci-dessous.
+      }
+    }
   }
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Impossible de charger cette image.'));
+      el.src = objectUrl;
+    });
+    return {
+      width: img.naturalWidth || img.width,
+      height: img.naturalHeight || img.height,
+      source: img,
+      close: () => URL.revokeObjectURL(objectUrl),
+    };
+  } catch (err) {
+    URL.revokeObjectURL(objectUrl);
+    throw err;
+  }
+}
+
+function applyBradleyAdaptiveThreshold(imageData: ImageData): string | null {
+  const w = imageData.width;
+  const h = imageData.height;
+  const src = imageData.data;
+  const lum = new Uint8Array(w * h);
+  const integral = new Uint32Array((w + 1) * (h + 1));
+  const stride = w + 1;
+
+  for (let y = 0; y < h; y += 1) {
+    let rowSum = 0;
+    for (let x = 0; x < w; x += 1) {
+      const idx = (y * w + x) * 4;
+      const l = Math.round(src[idx] * 0.299 + src[idx + 1] * 0.587 + src[idx + 2] * 0.114);
+      lum[y * w + x] = l;
+      rowSum += l;
+      integral[(y + 1) * stride + (x + 1)] = integral[y * stride + (x + 1)] + rowSum;
+    }
+  }
+
+  const radius = Math.max(8, Math.round(Math.min(w, h) / 14));
+  for (let py = 0; py < h; py += 1) {
+    const y1 = Math.max(0, py - radius);
+    const y2 = Math.min(h - 1, py + radius);
+    for (let px = 0; px < w; px += 1) {
+      const x1 = Math.max(0, px - radius);
+      const x2 = Math.min(w - 1, px + radius);
+      const area = (x2 - x1 + 1) * (y2 - y1 + 1);
+      const sum =
+        integral[(y2 + 1) * stride + (x2 + 1)] -
+        integral[y1 * stride + (x2 + 1)] -
+        integral[(y2 + 1) * stride + x1] +
+        integral[y1 * stride + x1];
+      const v = lum[py * w + px] * area < sum * 0.88 ? 0 : 255;
+      const outIdx = (py * w + px) * 4;
+      src[outIdx] = v;
+      src[outIdx + 1] = v;
+      src[outIdx + 2] = v;
+      src[outIdx + 3] = 255;
+    }
+  }
+
+  const hit = jsQR(src, w, h, { inversionAttempts: 'attemptBoth' });
+  return hit?.data ?? null;
 }
 
 function scanCanvas(
   canvas: HTMLCanvasElement,
   context: CanvasRenderingContext2D,
-  bitmap: ImageBitmap,
+  source: CanvasImageSource,
   sx: number,
   sy: number,
   sw: number,
@@ -45,46 +123,23 @@ function scanCanvas(
   canvas.width = width;
   canvas.height = height;
   context.imageSmoothingEnabled = true;
-  context.drawImage(bitmap, sx, sy, sw, sh, 0, 0, width, height);
+  context.drawImage(source, sx, sy, sw, sh, 0, 0, width, height);
 
   const imageData = context.getImageData(0, 0, width, height);
   const direct = jsQR(imageData.data, width, height, { inversionAttempts: 'attemptBoth' });
   if (direct?.data) return direct.data;
 
   if (!enhanceContrast) return null;
-
-  // Améliore le contraste des photos d'écran (reflets / sous-pixels LCD) par seuillage adaptatif global.
-  const pixels = imageData.data;
-  let minLum = 255;
-  let maxLum = 0;
-  const lum = new Uint8Array(width * height);
-  for (let i = 0, p = 0; i < pixels.length; i += 4, p += 1) {
-    const l = Math.round(pixels[i] * 0.299 + pixels[i + 1] * 0.587 + pixels[i + 2] * 0.114);
-    lum[p] = l;
-    if (l < minLum) minLum = l;
-    if (l > maxLum) maxLum = l;
-  }
-  const span = Math.max(1, maxLum - minLum);
-  const mid = (minLum + maxLum) / 2;
-  for (let i = 0, p = 0; i < pixels.length; i += 4, p += 1) {
-    const normalized = ((lum[p] - minLum) * 255) / span;
-    const v = normalized >= mid - minLum ? 255 : 0;
-    pixels[i] = v;
-    pixels[i + 1] = v;
-    pixels[i + 2] = v;
-    pixels[i + 3] = 255;
-  }
-  const boosted = jsQR(pixels, width, height, { inversionAttempts: 'attemptBoth' });
-  return boosted?.data ?? null;
+  return applyBradleyAdaptiveThreshold(imageData);
 }
 
 export async function readPairingUrlFromImage(file: File): Promise<string> {
-  const bitmap = await decodeBitmap(file);
+  const image = await decodeImage(file);
   try {
     const detector = getBarcodeDetector();
-    if (detector) {
+    if (detector && typeof ImageBitmap !== 'undefined' && image.source instanceof ImageBitmap) {
       try {
-        const found = await detector.detect(bitmap);
+        const found = await detector.detect(image.source);
         const match = found.find((item) => typeof item.rawValue === 'string' && item.rawValue.trim().length > 0);
         if (match?.rawValue) return match.rawValue.trim();
       } catch {
@@ -96,32 +151,32 @@ export async function readPairingUrlFromImage(file: File): Promise<string> {
     const context = canvas.getContext('2d', { willReadFrequently: true });
     if (!context) throw new Error('Impossible de lire la photo.');
 
-    const w = bitmap.width;
-    const h = bitmap.height;
+    const w = image.width;
+    const h = image.height;
     const minDim = Math.min(w, h);
 
-    // 1. Image complète à plusieurs résolutions
-    for (const size of [1200, 1800, 2400]) {
-      const hit = scanCanvas(canvas, context, bitmap, 0, 0, w, h, size, false);
+    // 1. Image complète à plusieurs résolutions (700/1000 lissent le moiré des écrans LCD)
+    for (const size of [700, 1000, 1400, 2000]) {
+      const hit = scanCanvas(canvas, context, image.source, 0, 0, w, h, size, false);
       if (hit) return hit;
     }
 
-    // 2. Recadrages centrés (réduit le moiré d'écran et le bruit d'arrière-plan) + renforcement du contraste
-    for (const ratio of [0.68, 0.48]) {
+    // 2. Recadrages centrés + seuillage adaptatif local (gère les reflets et écrans brillants)
+    for (const ratio of [0.72, 0.52, 0.36]) {
       const side = Math.round(minDim * ratio);
       const sx = Math.max(0, Math.round((w - side) / 2));
       const sy = Math.max(0, Math.round((h - side) / 2));
-      const hit = scanCanvas(canvas, context, bitmap, sx, sy, side, side, 1000, true);
+      const hit = scanCanvas(canvas, context, image.source, sx, sy, side, side, 900, true);
       if (hit) return hit;
     }
 
-    // 3. Dernier essai avec contraste renforcé sur l'image complète
-    const fullContrast = scanCanvas(canvas, context, bitmap, 0, 0, w, h, 1400, true);
-    if (fullContrast) return fullContrast;
+    // 3. Dernier essai avec seuillage adaptatif local sur l'image complète
+    const fullAdaptive = scanCanvas(canvas, context, image.source, 0, 0, w, h, 1100, true);
+    if (fullAdaptive) return fullAdaptive;
 
     throw new Error('Aucun QR code détecté. Rapprochez-vous du QR code ou collez son lien manuellement.');
   } finally {
-    bitmap.close();
+    image.close();
   }
 }
 

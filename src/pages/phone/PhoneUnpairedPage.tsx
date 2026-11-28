@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import jsQR from 'jsqr';
-import { Camera, ImagePlus, Link2, Wifi } from 'lucide-react';
+import { Camera, HardDrive, ImagePlus, Link2, Wifi } from 'lucide-react';
 import { Button, Card, ErrorBanner } from '@/components/ui';
+import { hasNativeApp, openNativeLauncher } from '@/services/nativeBridge';
 import { parsePairingUrl, readPairingUrlFromImage } from '@/services/qrScan';
 
 export default function PhoneUnpairedPage() {
@@ -13,6 +14,7 @@ export default function PhoneUnpairedPage() {
   const [liveCamera, setLiveCamera] = useState(false);
   const [manualUrl, setManualUrl] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const nativeApp = hasNativeApp();
 
   const stopLiveCamera = () => {
     if (streamRef.current) {
@@ -47,6 +49,10 @@ export default function PhoneUnpairedPage() {
 
   const startScan = async () => {
     setError(null);
+    if (nativeApp) {
+      await openNativeLauncher('scan');
+      return;
+    }
     if (!navigator.mediaDevices?.getUserMedia) {
       cameraInputRef.current?.click();
       return;
@@ -147,6 +153,15 @@ export default function PhoneUnpairedPage() {
                 >
                   <ImagePlus size={18} /> Choisir une photo / capture
                 </Button>
+                {nativeApp && (
+                  <Button
+                    variant="secondary"
+                    className="w-full py-2.5"
+                    onClick={() => void openNativeLauncher('usb')}
+                  >
+                    <HardDrive size={18} /> Explorer un disque USB (OTG)
+                  </Button>
+                )}
               </>
             )}
 

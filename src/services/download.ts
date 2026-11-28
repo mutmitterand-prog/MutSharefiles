@@ -33,7 +33,7 @@ interface LanPluginApi {
     fileName: string;
     expectedSize?: number;
     expectedSha256?: string;
-  }) => Promise<{ name: string; bytes: number; path: string }>;
+  }) => Promise<{ name: string; bytes: number; path: string; contentUri?: string; mimeType?: string }>;
   downloadProgress?: () => Promise<{
     downloading: boolean;
     done: number;
@@ -42,6 +42,7 @@ interface LanPluginApi {
     name: string;
   }>;
   cancelDownload?: () => Promise<void>;
+  openDownloadedFile?: (opts: { contentUri: string; mimeType: string }) => Promise<void>;
 }
 
 function getLanPlugin(): LanPluginApi | null {
@@ -57,8 +58,68 @@ export interface DownloadControl {
 
 export type DownloadResult = 'completed' | 'cancelled' | 'native';
 
+export interface DownloadOutcome {
+  status: DownloadResult;
+  fileName?: string;
+  contentUri?: string;
+  mimeType?: string;
+}
+
 export function createDownloadControl(): DownloadControl {
   return { paused: false, cancelled: false, abort: new AbortController() };
+}
+
+const MIME_BY_EXT: Record<string, string> = {
+  pdf: 'application/pdf',
+  doc: 'application/msword',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xls: 'application/vnd.ms-excel',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  ppt: 'application/vnd.ms-powerpoint',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  txt: 'text/plain',
+  log: 'text/plain',
+  md: 'text/plain',
+  csv: 'text/csv',
+  json: 'application/json',
+  mp4: 'video/mp4',
+  m4v: 'video/mp4',
+  mkv: 'video/x-matroska',
+  avi: 'video/x-msvideo',
+  mov: 'video/quicktime',
+  webm: 'video/webm',
+  '3gp': 'video/3gpp',
+  mp3: 'audio/mpeg',
+  m4a: 'audio/mp4',
+  wav: 'audio/wav',
+  ogg: 'audio/ogg',
+  flac: 'audio/flac',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  webp: 'image/webp',
+  heic: 'image/heic',
+  gif: 'image/gif',
+  bmp: 'image/bmp',
+  zip: 'application/zip',
+  rar: 'application/vnd.rar',
+  '7z': 'application/x-7z-compressed',
+  apk: 'application/vnd.android.package-archive',
+};
+
+export function guessMimeType(fileName: string): string {
+  const idx = fileName.lastIndexOf('.');
+  if (idx <= 0) return 'application/octet-stream';
+  const ext = fileName.slice(idx + 1).toLowerCase();
+  return MIME_BY_EXT[ext] ?? 'application/octet-stream';
+}
+
+export async function openNativeDownloadedFile(contentUri: string, mimeType = 'application/octet-stream'): Promise<void> {
+  const lan = getLanPlugin();
+  if (!lan?.openDownloadedFile) {
+    throw new Error('Ouverture directe disponible uniquement dans l’application Android.');
+  }
+  await lan.openDownloadedFile({ contentUri, mimeType });
 }
 
 const MAX_RETRIES = 6;
@@ -94,9 +155,10 @@ export async function downloadToDevice(
   token: string,
   onProgress: (received: number, total: number, speedBytesPerSec: number) => void,
   control: DownloadControl = createDownloadControl(),
-): Promise<DownloadResult> {
+): Promise<DownloadOutcome> {
   let ticket = await requestTicket(source, token);
   const expected = { size: ticket.size, sha256: ticket.sha256 };
+  const guessedMime = guessMimeType(ticket.fileName);
 
   // Dans l'APK Android, téléchargement direct en flux dans le processus de l'app (WifiBinder, 100 % hors ligne).
   const lan = getLanPlugin();
@@ -137,16 +199,21 @@ export async function downloadToDevice(
 
     try {
       const fullUrl = new URL(ticket.url, window.location.origin).toString();
-      await lan.download({
+      const res = await lan.download({
         url: fullUrl,
         fileName: ticket.fileName,
         expectedSize: expected.size,
         expectedSha256: expected.sha256,
       });
       onProgress(expected.size, expected.size, 0);
-      return 'completed';
+      return {
+        status: 'completed',
+        fileName: res?.name ?? ticket.fileName,
+        contentUri: res?.contentUri,
+        mimeType: res?.mimeType ?? guessedMime,
+      };
     } catch (error) {
-      if (control.cancelled) return 'cancelled';
+      if (control.cancelled) return { status: 'cancelled' };
       throw error instanceof Error ? error : new Error('Le téléchargement a échoué.');
     } finally {
       window.clearInterval(progressTimer);
@@ -163,7 +230,7 @@ export async function downloadToDevice(
     writable = await handle.createWritable();
   } else if (IS_ANDROID_WEBVIEW || ticket.size > MEMORY_DOWNLOAD_LIMIT) {
     startNativeDownload(ticket);
-    return 'native';
+    return { status: 'native', fileName: ticket.fileName, mimeType: guessedMime };
   }
 
   const transferId = `download-${crypto.randomUUID()}`;
@@ -195,7 +262,7 @@ export async function downloadToDevice(
     while (received < expected.size) {
       if (control.cancelled) {
         await discard();
-        return 'cancelled';
+        return { status: 'cancelled' };
       }
       if (control.paused) {
         onProgress(received, expected.size, 0);
@@ -287,9 +354,9 @@ export async function downloadToDevice(
 
     if (writable) {
       await writable.close();
-      return 'completed';
+      return { status: 'completed', fileName: ticket.fileName, mimeType: guessedMime };
     }
-    const blob = new Blob(parts as BlobPart[]);
+    const blob = new Blob(parts as BlobPart[], { type: guessedMime });
     const link = document.createElement('a');
     link.href = URL.createObjectURL(blob);
     link.download = ticket.fileName;
@@ -298,7 +365,7 @@ export async function downloadToDevice(
     link.remove();
     window.setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
     parts.length = 0;
-    return 'completed';
+    return { status: 'completed', fileName: ticket.fileName, mimeType: guessedMime };
   } catch (error) {
     await discard();
     throw error;

@@ -8,56 +8,258 @@
   <link rel="stylesheet" href="launcher.css" />
 </head>
 <body>
-  <main id="home">
-    <h1>TRANSFERT</h1>
-    <p class="lead">Envoyez et recevez des fichiers entre ce téléphone et votre PC, sur le même Wi-Fi.</p>
-    <button id="scan" class="primary">Scanner le QR code du PC</button>
+  <main id="home" class="page">
+    <header class="brand-header">
+      <div class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M7 16V4m0 0L3 8m4-4 4 4" />
+          <path d="M17 8v12m0 0 4-4m-4 4-4-4" />
+        </svg>
+      </div>
+      <div>
+        <h1>TRANSFERT</h1>
+        <p class="lead">Échange local sans Internet entre téléphone, PC et support USB.</p>
+      </div>
+    </header>
 
-    <section id="usb-panel" class="usb-panel">
-      <h2>Clé USB / disque dur OTG</h2>
-      <p class="hint">Branchez le support avec l'adaptateur OTG. « Détecter » lit et écrit directement sur FAT32 et exFAT, et lit NTFS (copie vers le téléphone). « Via Android » utilise le sélecteur du système si Android a monté le volume.</p>
-      <button id="usb-direct" type="button">Détecter le support (NTFS, exFAT, FAT32)</button>
-      <button id="usb-connect" type="button">Choisir via Android (SAF)</button>
-      <div id="usb-status" role="status" aria-live="polite">Aucun support sélectionné.</div>
-      <ul id="usb-devices"></ul>
-      <ul id="usb-volumes"></ul>
-      <div id="usb-actions" hidden>
-        <div class="usb-toolbar">
-          <button id="usb-up" type="button">← Dossier parent</button>
-          <button id="usb-mkdir" type="button" hidden>+ Nouveau dossier</button>
-          <button id="usb-to-phone" type="button" hidden>Envoyer vers ce dossier USB</button>
-          <button id="usb-eject" type="button">Éjecter</button>
+    <section class="card hero-card" aria-labelledby="wifi-title">
+      <div class="section-head">
+        <div>
+          <h2 id="wifi-title">Connexion PC en Wi-Fi</h2>
+          <p class="hint">Téléphone et PC sur le même réseau Wi-Fi.</p>
         </div>
-        <form id="usb-mkdir-form" class="usb-mkdir-form" hidden autocomplete="off">
-          <input id="usb-mkdir-name" type="text" placeholder="Nom du nouveau dossier" aria-label="Nom du nouveau dossier" />
-          <button type="submit">Créer</button>
-          <button id="usb-mkdir-cancel" type="button">Annuler</button>
+      </div>
+
+      <button id="scan" class="btn-primary" type="button">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 7V5a2 2 0 0 1 2-2h2" />
+          <path d="M17 3h2a2 2 0 0 1 2 2v2" />
+          <path d="M21 17v2a2 2 0 0 1-2 2h-2" />
+          <path d="M7 21H5a2 2 0 0 1-2-2v-2" />
+          <rect x="7" y="7" width="4" height="4" rx="0.5" />
+          <rect x="13" y="7" width="4" height="4" rx="0.5" />
+          <rect x="7" y="13" width="4" height="4" rx="0.5" />
+          <path d="M13 13h4v4h-4z" />
+        </svg>
+        <span>Scanner le QR code du PC</span>
+      </button>
+
+      <p id="message" role="status" aria-live="polite"></p>
+
+      <div id="saved" class="saved-block" hidden>
+        <h3 class="subhead">Appareils récents</h3>
+        <ul id="pc-list" class="clean-list"></ul>
+      </div>
+
+      <details class="manual-disclosure">
+        <summary>Saisir l'adresse IP manuellement</summary>
+        <form id="manual" class="inline-form" autocomplete="off">
+          <input id="manual-url" type="text" inputmode="url" placeholder="http://192.168.1.20:8787" aria-label="Adresse du PC" />
+          <button type="submit" class="btn-secondary">Ouvrir</button>
         </form>
-        <p id="usb-rw-note" class="hint usb-note" hidden></p>
-        <ul id="usb-list"></ul>
+      </details>
+    </section>
+
+    <section id="usb-panel" class="card usb-entry-card" aria-labelledby="usb-title">
+      <div class="section-head">
+        <div>
+          <h2 id="usb-title">Clé USB &amp; disque dur OTG</h2>
+          <p class="hint">L'ouverture démarre automatiquement au branchement du support.</p>
+        </div>
+      </div>
+
+      <div class="usb-entry-actions">
+        <button id="usb-direct" class="btn-usb-primary" type="button">
+          <span class="btn-icon-box" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="4" y="4" width="16" height="16" rx="2" />
+              <line x1="8" y1="9" x2="16" y2="9" />
+              <circle cx="8" cy="15" r="1" fill="currentColor" />
+              <circle cx="12" cy="15" r="1" fill="currentColor" />
+            </svg>
+          </span>
+          <span class="btn-text-stack">
+            <strong>Ouvrir le support USB</strong>
+            <small>Détection automatique · FAT32, exFAT et NTFS</small>
+          </span>
+          <svg class="chevron" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="9 18 15 12 9 6" />
+          </svg>
+        </button>
+
+        <button id="usb-connect" class="btn-outline-row" type="button">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+          </svg>
+          <span>Sélecteur système Android (SAF)</span>
+        </button>
+      </div>
+
+      <div id="usb-loading" class="usb-loading" hidden role="status" aria-live="polite">
+        <span class="spinner" aria-hidden="true"></span>
+        <div class="usb-loading-text">
+          <strong id="usb-loading-title">Connexion au support…</strong>
+          <small id="usb-loading-phase">Initialisation en cours</small>
+        </div>
+      </div>
+
+      <div id="usb-status" class="usb-alert" hidden role="status" aria-live="polite"></div>
+
+      <div id="usb-devices-wrap" class="usb-picker-wrap" hidden>
+        <h3 class="subhead">Supports détectés</h3>
+        <ul id="usb-devices" class="clean-list"></ul>
+      </div>
+
+      <div id="usb-volumes-wrap" class="usb-picker-wrap" hidden>
+        <h3 class="subhead">Partitions du disque</h3>
+        <ul id="usb-volumes" class="clean-list"></ul>
       </div>
     </section>
-    <p id="message" role="status"></p>
-
-    <section id="saved" hidden>
-      <h2>Mes ordinateurs</h2>
-      <ul id="pc-list"></ul>
-    </section>
-
-    <details>
-      <summary>Saisir l'adresse à la main</summary>
-      <form id="manual" autocomplete="off">
-        <input id="manual-url" type="text" inputmode="url" placeholder="http://192.168.1.20:PORT" aria-label="Adresse du PC" />
-        <button type="submit">Ouvrir</button>
-      </form>
-    </details>
   </main>
 
+  <section id="usb-explorer" class="explorer" hidden aria-label="Explorateur USB">
+    <header class="explorer-topbar">
+      <button id="usb-up" class="icon-btn" type="button" aria-label="Dossier parent" hidden>
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polyline points="15 18 9 12 15 6" />
+        </svg>
+      </button>
+      <div id="usb-root-mark" class="root-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="4" y="4" width="16" height="16" rx="2" />
+          <line x1="8" y1="9" x2="16" y2="9" />
+          <circle cx="8" cy="15" r="1" fill="currentColor" />
+        </svg>
+      </div>
+      <div class="topbar-titles">
+        <h2 id="usb-folder-title">Support USB</h2>
+        <p id="usb-drive-sub" class="topbar-sub"></p>
+      </div>
+      <button id="usb-eject" class="btn-eject" type="button">Éjecter</button>
+    </header>
+
+    <div class="explorer-body">
+      <section id="usb-drive-summary" class="drive-summary">
+        <div id="usb-capacity-wrap" class="capacity-wrap" hidden>
+          <div class="capacity-labels">
+            <span id="usb-capacity-free"></span>
+            <span id="usb-capacity-total" class="tabular"></span>
+          </div>
+          <div class="progress-track" aria-hidden="true">
+            <div id="usb-capacity-bar" class="progress-fill"></div>
+          </div>
+        </div>
+        <p id="usb-drive-meta" class="meta-line tabular"></p>
+        <p id="usb-rw-note" class="rw-note" hidden></p>
+      </section>
+
+      <nav id="usb-breadcrumbs" class="breadcrumbs" aria-label="Chemin du dossier"></nav>
+
+      <div class="explorer-controls">
+        <div class="search-field">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="8" />
+            <line x1="21" y1="21" x2="16.65" y2="16.65" />
+          </svg>
+          <input id="usb-search" type="search" placeholder="Filtrer ce dossier…" aria-label="Filtrer ce dossier" autocomplete="off" />
+          <button id="usb-search-clear" class="search-clear" type="button" aria-label="Effacer le filtre" hidden>
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
+          </button>
+        </div>
+
+        <div id="usb-write-bar" class="explorer-actions" hidden>
+          <button id="usb-mkdir" class="btn-action" type="button">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+              <line x1="12" y1="11" x2="12" y2="17" />
+              <line x1="9" y1="14" x2="15" y2="14" />
+            </svg>
+            <span>Nouveau dossier</span>
+          </button>
+          <button id="usb-to-phone" class="btn-action btn-action-brand" type="button">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <polyline points="17 8 12 3 7 8" />
+              <line x1="12" y1="3" x2="12" y2="15" />
+            </svg>
+            <span>Importer</span>
+          </button>
+        </div>
+
+        <form id="usb-mkdir-form" class="inline-form mkdir-form" hidden autocomplete="off">
+          <input id="usb-mkdir-name" type="text" placeholder="Nom du nouveau dossier" aria-label="Nom du nouveau dossier" />
+          <button type="submit" class="btn-secondary">Créer</button>
+          <button id="usb-mkdir-cancel" type="button" class="btn-ghost">Annuler</button>
+        </form>
+      </div>
+
+      <div id="usb-progress" class="transfer-card" hidden role="status" aria-live="polite">
+        <div class="transfer-top">
+          <div class="transfer-info">
+            <strong id="usb-progress-name">Copie en cours…</strong>
+            <small id="usb-progress-meta" class="tabular"></small>
+          </div>
+          <button id="usb-progress-cancel" class="btn-cancel-sm" type="button">Annuler</button>
+        </div>
+        <div class="progress-track progress-track-lg">
+          <div id="usb-progress-fill" class="progress-fill"></div>
+        </div>
+      </div>
+
+      <div id="usb-toast" class="usb-toast" hidden role="status" aria-live="polite">
+        <span id="usb-toast-text"></span>
+        <button id="usb-toast-close" class="toast-close" type="button" aria-label="Fermer la notification">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
+        </button>
+      </div>
+
+      <section class="file-surface" aria-label="Contenu du dossier">
+        <ul id="usb-list" class="file-list"></ul>
+        <div id="usb-empty" class="empty-state" hidden>
+          <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+          </svg>
+          <p id="usb-empty-text">Ce dossier est vide.</p>
+        </div>
+      </section>
+    </div>
+  </section>
+
+  <section id="usb-preview-modal" class="preview-modal" hidden aria-label="Aperçu du fichier">
+    <header class="preview-topbar">
+      <button id="usb-preview-close" class="icon-btn preview-close" type="button" aria-label="Fermer l'aperçu">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="18" y1="6" x2="6" y2="18" />
+          <line x1="6" y1="6" x2="18" y2="18" />
+        </svg>
+      </button>
+      <div class="topbar-titles">
+        <h2 id="usb-preview-title">Aperçu</h2>
+        <p id="usb-preview-sub" class="topbar-sub">Lecture temporaire (non copié)</p>
+      </div>
+      <button id="usb-preview-ext" class="btn-secondary" type="button">Ouvrir avec…</button>
+    </header>
+    <div id="usb-preview-stage" class="preview-stage"></div>
+  </section>
+
   <section id="scanner" hidden>
-    <video id="video" playsinline muted></video>
+    <div class="scanner-stage">
+      <video id="video" playsinline muted></video>
+      <div class="scanner-frame" aria-hidden="true"></div>
+    </div>
     <canvas id="canvas" hidden></canvas>
-    <p class="hint">Visez le QR code affiché sur l'écran du PC.</p>
-    <button id="scan-cancel">Annuler</button>
+    <p class="hint">Placez le QR code affiché sur le PC dans le cadre.</p>
+    <div class="scanner-actions">
+      <button id="scan-pick" class="btn-secondary" type="button">Importer une photo</button>
+      <button id="scan-cancel" class="btn-secondary" type="button">Annuler</button>
+    </div>
+    <input id="scan-file" type="file" accept="image/*" hidden />
   </section>
 
   <script src="jsQR.js"></script>

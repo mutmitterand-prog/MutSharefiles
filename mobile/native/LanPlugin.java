@@ -1,17 +1,24 @@
 package com.transfert.app;
 
+import android.Manifest;
+import android.content.ActivityNotFoundException;
 import android.content.ContentResolver;
 import android.content.ContentValues;
+import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
 import android.provider.MediaStore;
 import android.webkit.MimeTypeMap;
+import androidx.core.content.FileProvider;
 import com.getcapacitor.JSObject;
+import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.annotation.Permission;
+import com.getcapacitor.annotation.PermissionCallback;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -25,8 +32,13 @@ import java.net.URL;
 import java.net.UnknownHostException;
 import java.security.MessageDigest;
 
-/** Sonde réseau et téléchargement natifs dans le processus de l'app (avec WifiBinder, sans Internet). */
-@CapacitorPlugin(name = "Lan")
+/** Sonde réseau, navigation locale et téléchargement natifs dans le processus de l'app (avec WifiBinder, sans Internet). */
+@CapacitorPlugin(
+    name = "Lan",
+    permissions = {
+        @Permission(alias = "camera", strings = { Manifest.permission.CAMERA })
+    }
+)
 public class LanPlugin extends Plugin {
     private volatile boolean downloading;
     private volatile boolean downloadCancelled;
@@ -34,6 +46,43 @@ public class LanPlugin extends Plugin {
     private volatile long downloadTotal;
     private volatile long downloadSpeed;
     private volatile String downloadName = "";
+
+    @PluginMethod
+    public void ensureCameraPermission(PluginCall call) {
+        if (getPermissionState("camera") == PermissionState.GRANTED) {
+            JSObject out = new JSObject();
+            out.put("granted", true);
+            call.resolve(out);
+            return;
+        }
+        requestPermissionForAlias("camera", call, "cameraPermissionCallback");
+    }
+
+    @PermissionCallback
+    private void cameraPermissionCallback(PluginCall call) {
+        if (call == null) return;
+        JSObject out = new JSObject();
+        out.put("granted", getPermissionState("camera") == PermissionState.GRANTED);
+        call.resolve(out);
+    }
+
+    @PluginMethod
+    public void openLauncher(final PluginCall call) {
+        final String action = call.getString("action", "");
+        String baseUrl = getBridge().getLocalUrl();
+        if (baseUrl == null || baseUrl.isEmpty()) baseUrl = "https://localhost";
+        String query = "";
+        if ("scan".equals(action) || "usb".equals(action)) {
+            query = "?action=" + action;
+        }
+        final String targetUrl = baseUrl + "/index.html" + query;
+        getBridge().getWebView().post(new Runnable() {
+            @Override public void run() {
+                getBridge().getWebView().loadUrl(targetUrl);
+            }
+        });
+        call.resolve();
+    }
 
     @PluginMethod
     public void probe(final PluginCall call) {
@@ -100,8 +149,44 @@ public class LanPlugin extends Plugin {
 
     private static String mimeFor(String name) {
         int dot = name.lastIndexOf('.');
-        String mime = dot > 0 ? MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substring(dot + 1).toLowerCase()) : null;
-        return mime == null ? "application/octet-stream" : mime;
+        String ext = dot > 0 ? name.substring(dot + 1).toLowerCase() : "";
+        switch (ext) {
+            case "pdf": return "application/pdf";
+            case "doc": return "application/msword";
+            case "docx": return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+            case "xls": return "application/vnd.ms-excel";
+            case "xlsx": return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+            case "ppt": return "application/vnd.ms-powerpoint";
+            case "pptx": return "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+            case "txt": case "log": case "md": return "text/plain";
+            case "csv": return "text/csv";
+            case "json": return "application/json";
+            case "mp4": case "m4v": return "video/mp4";
+            case "mkv": return "video/x-matroska";
+            case "avi": return "video/x-msvideo";
+            case "mov": return "video/quicktime";
+            case "webm": return "video/webm";
+            case "3gp": return "video/3gpp";
+            case "mp3": return "audio/mpeg";
+            case "m4a": return "audio/mp4";
+            case "wav": return "audio/wav";
+            case "ogg": return "audio/ogg";
+            case "flac": return "audio/flac";
+            case "jpg": case "jpeg": return "image/jpeg";
+            case "png": return "image/png";
+            case "webp": return "image/webp";
+            case "heic": return "image/heic";
+            case "gif": return "image/gif";
+            case "bmp": return "image/bmp";
+            case "zip": return "application/zip";
+            case "rar": return "application/vnd.rar";
+            case "7z": return "application/x-7z-compressed";
+            case "apk": return "application/vnd.android.package-archive";
+            default: {
+                String mime = !ext.isEmpty() ? MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) : null;
+                return mime == null ? "application/octet-stream" : mime;
+            }
+        }
     }
 
     private static File uniqueFile(File dir, String name) {
@@ -168,11 +253,12 @@ public class LanPlugin extends Plugin {
                         downloadTotal = contentLength;
                     }
 
+                    String mime = mimeFor(name);
                     OutputStream out;
                     if (Build.VERSION.SDK_INT >= 29) {
                         ContentValues values = new ContentValues();
                         values.put(MediaStore.Downloads.DISPLAY_NAME, name);
-                        values.put(MediaStore.Downloads.MIME_TYPE, mimeFor(name));
+                        values.put(MediaStore.Downloads.MIME_TYPE, mime);
                         values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/TRANSFERT");
                         values.put(MediaStore.Downloads.IS_PENDING, 1);
                         target = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
@@ -225,10 +311,16 @@ public class LanPlugin extends Plugin {
                         cr.update(target, done, null, null);
                     }
 
+                    String contentUri = target != null
+                        ? target.toString()
+                        : FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".transfert.files", legacy).toString();
+
                     JSObject result = new JSObject();
                     result.put("name", name);
                     result.put("bytes", received);
                     result.put("path", "Téléchargements/TRANSFERT");
+                    result.put("contentUri", contentUri);
+                    result.put("mimeType", mime);
                     call.resolve(result);
                 } catch (Exception e) {
                     if (target != null) { try { cr.delete(target, null, null); } catch (Exception ignored) { /* ignoré */ } }
@@ -257,5 +349,26 @@ public class LanPlugin extends Plugin {
     public void cancelDownload(PluginCall call) {
         downloadCancelled = true;
         call.resolve();
+    }
+
+    @PluginMethod
+    public void openDownloadedFile(PluginCall call) {
+        String rawUri = call.getString("contentUri", "");
+        String mimeType = call.getString("mimeType", "application/octet-stream");
+        if (rawUri == null || rawUri.isEmpty()) {
+            call.reject("Fichier introuvable.");
+            return;
+        }
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(Uri.parse(rawUri), mimeType);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(intent);
+            call.resolve();
+        } catch (ActivityNotFoundException e) {
+            call.reject("Aucune application sur ce téléphone ne sait ouvrir ce type de fichier.");
+        } catch (Exception e) {
+            call.reject("Ouverture impossible : " + e.getMessage());
+        }
     }
 }

@@ -1,12 +1,12 @@
 import { useRef, useState } from 'react';
 import type { InputHTMLAttributes } from 'react';
-import { Download, FileUp, Pause, Play, Upload, XCircle } from 'lucide-react';
+import { Download, ExternalLink, FileUp, Pause, Play, Upload, XCircle } from 'lucide-react';
 import { Button, Card, EmptyState, PageHeader, ProgressBar, ErrorBanner } from '@/components/ui';
 import { UploadQueue } from '@/components/UploadQueue';
 import { usePolling } from '@/hooks/usePolling';
 import { useUploadQueue } from '@/hooks/useUploadQueue';
 import { apiRequest, formatBytes, formatDate, formatEta, formatSpeed } from '@/services/api';
-import { createDownloadControl, downloadToDevice, type DownloadControl } from '@/services/download';
+import { createDownloadControl, downloadToDevice, openNativeDownloadedFile, type DownloadControl } from '@/services/download';
 import type { OutboxItem, SharedFolder } from '@/types';
 
 type Tab = 'send' | 'receive';
@@ -111,11 +111,17 @@ function SendToPc({ token }: Props) {
   );
 }
 
+interface DownloadNotice {
+  text: string;
+  contentUri?: string;
+  mimeType?: string;
+}
+
 function ReceiveFromPc({ token }: Props) {
   const outbox = usePolling(() => apiRequest<{ items: OutboxItem[] }>('/api/device/outbox', { token }), 5000, [token]);
   const [progress, setProgress] = useState<{ id: string; received: number; total: number; speed: number; paused: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<DownloadNotice | null>(null);
   const controlRef = useRef<DownloadControl | null>(null);
 
   const receive = async (item: OutboxItem) => {
@@ -131,18 +137,32 @@ function ReceiveFromPc({ token }: Props) {
         (received, total, speed) => setProgress({ id: item.id, received, total, speed, paused: control.paused }),
         control,
       );
-      if (result === 'native') {
-        setNotice('Fichier volumineux : le téléchargement est confié au navigateur (voir la barre de notifications).');
-      } else if (result === 'cancelled') {
-        setNotice('Téléchargement annulé.');
+      if (result.status === 'native') {
+        setNotice({ text: 'Fichier volumineux : le téléchargement est confié au navigateur (voir la barre de notifications).' });
+      } else if (result.status === 'cancelled') {
+        setNotice({ text: 'Téléchargement annulé.' });
       } else {
-        setNotice(`Enregistré dans Téléchargements : ${item.name}`);
+        setNotice({
+          text: `Enregistré dans Téléchargements : ${result.fileName ?? item.name}`,
+          contentUri: result.contentUri,
+          mimeType: result.mimeType,
+        });
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Le téléchargement a échoué.');
     } finally {
       controlRef.current = null;
       setProgress(null);
+    }
+  };
+
+  const openNoticeFile = async () => {
+    if (!notice?.contentUri) return;
+    setError(null);
+    try {
+      await openNativeDownloadedFile(notice.contentUri, notice.mimeType);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Impossible d'ouvrir ce fichier.");
     }
   };
 
@@ -166,7 +186,16 @@ function ReceiveFromPc({ token }: Props) {
         Fichiers que le PC a mis à disposition. Chaque fichier est vérifié avant d'être enregistré sur le téléphone.
       </p>
       <div className="mb-4"><ErrorBanner message={error} /></div>
-      {notice && <p className="mb-4 text-sm text-slate-600 dark:text-slate-300">{notice}</p>}
+      {notice && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-teal-200 bg-teal-50 px-4 py-3 text-sm text-teal-800 dark:border-teal-500/30 dark:bg-teal-500/10 dark:text-teal-200">
+          <span className="min-w-0 flex-1 break-words">{notice.text}</span>
+          {notice.contentUri && (
+            <Button variant="secondary" onClick={openNoticeFile} className="min-h-[44px] shrink-0 px-3.5">
+              <ExternalLink size={16} /> Ouvrir
+            </Button>
+          )}
+        </div>
+      )}
       {outbox.data && outbox.data.items.length > 0 ? (
         <ul className="divide-y divide-slate-100 dark:divide-slate-800">
           {outbox.data.items.map((item) => (

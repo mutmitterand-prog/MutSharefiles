@@ -1,9 +1,10 @@
 import { useState } from 'react';
-import { ArrowLeftRight, ArrowRight, FolderOpen, Monitor, Stethoscope } from 'lucide-react';
+import { ArrowLeftRight, ArrowRight, FolderOpen, HardDrive, Monitor, Stethoscope } from 'lucide-react';
 import { AiDiagnosticModal } from '@/components/AiModals';
 import { Badge, Button, Card, EmptyState, PageHeader } from '@/components/ui';
 import { usePolling } from '@/hooks/usePolling';
 import { apiRequest, formatBytes, formatDate } from '@/services/api';
+import { hasNativeApp, openNativeLauncher } from '@/services/nativeBridge';
 import type { HistoryEntry } from '@/types';
 
 interface Props {
@@ -16,6 +17,7 @@ export default function PhoneHomePage({ token, computerName, onNavigate }: Props
   const history = usePolling(() => apiRequest<{ items: HistoryEntry[] }>('/api/device/history', { token }), 5000, [token]);
   const [showDiagnostic, setShowDiagnostic] = useState(false);
   const items = history.data?.items ?? [];
+  const nativeApp = hasNativeApp();
 
   return (
     <>
@@ -52,6 +54,25 @@ export default function PhoneHomePage({ token, computerName, onNavigate }: Props
             <span className="font-medium">Parcourir le PC</span>
           </button>
         </div>
+
+        {nativeApp && (
+          <button
+            type="button"
+            onClick={() => void openNativeLauncher('usb')}
+            className="flex w-full items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-sm transition active:scale-[0.99] dark:border-slate-800 dark:bg-slate-900"
+          >
+            <div className="flex items-center gap-3">
+              <div className="rounded-xl bg-teal-50 p-2.5 text-teal-600 dark:bg-teal-500/10 dark:text-teal-300">
+                <HardDrive size={20} />
+              </div>
+              <div>
+                <p className="font-medium">Disque dur / Clé USB (OTG)</p>
+                <p className="text-xs text-slate-500 dark:text-slate-400">Revenir à l'explorateur USB sans déconnecter le PC</p>
+              </div>
+            </div>
+            <ArrowRight size={16} className="shrink-0 text-slate-400" />
+          </button>
+        )}
 
         <Card>
           <div className="mb-3 flex items-center justify-between">

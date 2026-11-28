@@ -1,7 +1,8 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { CheckCircle2, Loader2, Smartphone } from 'lucide-react';
+import { CheckCircle2, ExternalLink, HardDrive, Loader2, Smartphone } from 'lucide-react';
 import { Button, Card, ErrorBanner } from '@/components/ui';
 import { apiRequest, deviceSession } from '@/services/api';
+import { buildNativeAppIntentUrl, hasNativeApp, isAndroidBrowser, openNativeLauncher } from '@/services/nativeBridge';
 import type { DeviceInfo } from '@/types';
 
 interface Props {
@@ -127,6 +128,21 @@ export default function PhonePairingPage({ pairToken, onPaired }: Props) {
           <p className="flex items-center justify-center gap-2 text-xs text-slate-500">
             <CheckCircle2 size={14} /> Votre téléphone sera connecté dès l'acceptation.
           </p>
+        )}
+
+        {isAndroidBrowser() && (
+          <a
+            href={buildNativeAppIntentUrl(window.location.href)}
+            className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-medium text-teal-700 transition hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-teal-300"
+          >
+            <ExternalLink size={16} /> Ouvrir dans l'application TRANSFERT
+          </a>
+        )}
+
+        {hasNativeApp() && (
+          <Button variant="secondary" className="w-full" onClick={() => void openNativeLauncher()}>
+            <HardDrive size={16} /> Retour à l'accueil / USB OTG
+          </Button>
         )}
       </div>
     </div>

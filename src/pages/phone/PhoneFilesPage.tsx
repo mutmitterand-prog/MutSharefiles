@@ -1,10 +1,10 @@
 import { useState, type FormEvent } from 'react';
-import { ChevronRight, File, Folder, FolderOpen, Loader2, Sparkles } from 'lucide-react';
+import { ChevronRight, ExternalLink, File, Folder, FolderOpen, Loader2, Sparkles } from 'lucide-react';
 import { AiAnalyzeModal } from '@/components/AiModals';
 import { Button, Card, EmptyState, ErrorBanner, PageHeader } from '@/components/ui';
 import { usePolling } from '@/hooks/usePolling';
 import { apiRequest, formatBytes } from '@/services/api';
-import { downloadToDevice } from '@/services/download';
+import { downloadToDevice, openNativeDownloadedFile } from '@/services/download';
 import type { AiSearchItem, AiSearchResult, FolderEntry, FolderListing, SharedFolder } from '@/types';
 
 interface Props {
@@ -17,10 +17,16 @@ interface Location {
   path: string;
 }
 
+interface DownloadNotice {
+  text: string;
+  contentUri?: string;
+  mimeType?: string;
+}
+
 export default function PhoneFilesPage({ token }: Props) {
   const [location, setLocation] = useState<Location | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<DownloadNotice | null>(null);
   const [busy, setBusy] = useState(false);
   const [aiQuery, setAiQuery] = useState('');
   const [aiSearching, setAiSearching] = useState(false);
@@ -61,13 +67,29 @@ export default function PhoneFilesPage({ token }: Props) {
     setBusy(true);
     try {
       const res = await downloadToDevice({ source: 'folder', root: location.rootId, path: entry.path }, token, () => undefined);
-      if (res === 'completed') {
-        setNotice(`Enregistré dans Téléchargements : ${entry.name}`);
+      if (res.status === 'completed') {
+        setNotice({
+          text: `Enregistré dans Téléchargements : ${res.fileName ?? entry.name}`,
+          contentUri: res.contentUri,
+          mimeType: res.mimeType,
+        });
+      } else if (res.status === 'native') {
+        setNotice({ text: 'Téléchargement confié au navigateur (voir la barre de notifications).' });
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Le téléchargement a échoué.');
     } finally {
       setBusy(false);
+    }
+  };
+
+  const openNoticeFile = async () => {
+    if (!notice?.contentUri) return;
+    setError(null);
+    try {
+      await openNativeDownloadedFile(notice.contentUri, notice.mimeType);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Impossible d'ouvrir ce fichier.");
     }
   };
 
@@ -106,8 +128,13 @@ export default function PhoneFilesPage({ token }: Props) {
       <div className="space-y-4">
         <ErrorBanner message={error} />
         {notice && (
-          <div className="rounded-xl border border-teal-200 bg-teal-50 px-4 py-3 text-sm text-teal-800 dark:border-teal-500/30 dark:bg-teal-500/10 dark:text-teal-200">
-            {notice}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-teal-200 bg-teal-50 px-4 py-3 text-sm text-teal-800 dark:border-teal-500/30 dark:bg-teal-500/10 dark:text-teal-200">
+            <span className="min-w-0 flex-1 break-words">{notice.text}</span>
+            {notice.contentUri && (
+              <Button variant="secondary" onClick={openNoticeFile} className="min-h-[44px] shrink-0 px-3.5">
+                <ExternalLink size={16} /> Ouvrir
+              </Button>
+            )}
           </div>
         )}
         {!location ? (

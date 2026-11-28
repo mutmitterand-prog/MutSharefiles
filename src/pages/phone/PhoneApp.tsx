@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ArrowLeftRight, FolderOpen, History, Home, Settings, Smartphone } from 'lucide-react';
+import { ArrowLeftRight, FolderOpen, HardDrive, History, Home, Settings, Smartphone } from 'lucide-react';
 import { AppShell, type NavItem } from '@/components/AppShell';
 import { useTheme } from '@/hooks/useTheme';
 import { apiRequest, deviceSession, onUnauthorized } from '@/services/api';
+import { hasNativeApp, openNativeLauncher } from '@/services/nativeBridge';
 import PhonePairingPage from './PhonePairingPage';
 import PhoneUnpairedPage from './PhoneUnpairedPage';
 import PhoneHomePage from './PhoneHomePage';
@@ -95,6 +96,8 @@ export default function PhoneApp() {
     return <PhoneUnpairedPage />;
   }
 
+  const nativeApp = hasNativeApp();
+
   return (
     <AppShell
       brandName="TRANSFERT"
@@ -104,6 +107,18 @@ export default function PhoneApp() {
       onSelect={setPage}
       theme={theme}
       onToggleTheme={toggleTheme}
+      headerRight={
+        nativeApp ? (
+          <button
+            type="button"
+            onClick={() => void openNativeLauncher('usb')}
+            className="inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-teal-700 transition hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-teal-300"
+          >
+            <HardDrive size={15} />
+            <span>USB OTG</span>
+          </button>
+        ) : undefined
+      }
       onOpenTransfer={page !== 'transfer' ? () => setPage('transfer') : undefined}
     >
       {page === 'home' && <PhoneHomePage token={session.token} computerName={session.computerName} onNavigate={setPage} />}
