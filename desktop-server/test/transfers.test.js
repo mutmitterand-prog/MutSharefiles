@@ -71,6 +71,8 @@ test('jumelage par QR code, acceptation puis remise du jeton une seule fois', as
   const decide = await call('POST', `/api/local/pairing/requests/${req.json.id}/decision`, { body: { accept: true } });
   assert.equal(decide.status, 200);
   const first = await call('GET', `/api/pairing/requests/${req.json.id}`);
+  assert.equal(first.status, 200);
+  assert.equal(first.headers.get('cache-control'), 'no-store');
   assert.equal(first.json.status, 'accepted');
   assert.ok(first.json.deviceToken);
   const second = await call('GET', `/api/pairing/requests/${req.json.id}`);
@@ -198,6 +200,9 @@ test('PC vers téléphone : fichier en attente puis téléchargement vérifiable
   const ticket = await call('POST', '/api/device/downloads', { token, body: { source: 'outbox', id: item.id } });
   assert.equal(ticket.status, 201);
   const file = await fetch(BASE + ticket.json.url);
+  assert.equal(file.headers.get('content-type'), 'application/pdf');
+  assert.match(file.headers.get('content-disposition') ?? '', /filename="vers-tel\.pdf"/);
+  assert.equal(file.headers.get('x-content-type-options'), 'nosniff');
   const buf = Buffer.from(await file.arrayBuffer());
   assert.equal(sha(buf), sha(data));
   assert.equal(file.headers.get('x-content-sha256'), sha(data));

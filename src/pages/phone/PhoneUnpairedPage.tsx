@@ -4,6 +4,7 @@ import { Camera, HardDrive, ImagePlus, Link2, Wifi } from 'lucide-react';
 import { Button, Card, ErrorBanner } from '@/components/ui';
 import { hasNativeApp, openNativeLauncher } from '@/services/nativeBridge';
 import { parsePairingUrl, readPairingUrlFromImage } from '@/services/qrScan';
+import { registerBackHandler } from '@/utils/backHandler';
 
 export default function PhoneUnpairedPage() {
   const cameraInputRef = useRef<HTMLInputElement>(null);
@@ -25,6 +26,20 @@ export default function PhoneUnpairedPage() {
   };
 
   useEffect(() => () => stopLiveCamera(), []);
+
+  useEffect(() => {
+    return registerBackHandler(() => {
+      if (liveCamera) {
+        stopLiveCamera();
+        return true;
+      }
+      if (nativeApp) {
+        void openNativeLauncher('home');
+        return true;
+      }
+      return false;
+    });
+  }, [liveCamera, nativeApp]);
 
   const openPairingTarget = (raw: string) => {
     const parsed = parsePairingUrl(raw);

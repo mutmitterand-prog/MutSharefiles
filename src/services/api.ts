@@ -62,6 +62,7 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
       headers,
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
       signal: options.signal,
+      cache: 'no-store',
     });
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') throw error;

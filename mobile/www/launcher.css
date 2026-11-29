@@ -1469,3 +1469,97 @@ input:focus {
   max-height: 48vh;
 }
 
+.paired-pc-card {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: 16px;
+  border: 1px solid var(--brand);
+  background: var(--brand-soft);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.paired-pc-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.paired-pc-info strong {
+  display: block;
+  font-size: 14.5px;
+  font-weight: 650;
+  color: var(--brand-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.paired-pc-info small {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.btn-usb-resume {
+  width: 100%;
+  min-height: 60px;
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: 16px;
+  border: 1px solid var(--brand);
+  background: var(--brand-soft);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+}
+
+.btn-topbar {
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface-subtle);
+  color: var(--fg);
+  font-weight: 600;
+  font-size: 13px;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+.btn-topbar-brand {
+  border-color: transparent;
+  background: var(--brand-soft);
+  color: var(--brand-fg);
+}
+
+.usb-readonly-card {
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.usb-readonly-text {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
+.usb-readonly-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+

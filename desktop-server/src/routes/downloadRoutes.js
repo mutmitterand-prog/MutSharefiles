@@ -10,11 +10,20 @@ const PREVIEW_MIME = {
   png: 'image/png',
   gif: 'image/gif',
   webp: 'image/webp',
+  heic: 'image/heic',
   bmp: 'image/bmp',
   svg: 'image/svg+xml',
   pdf: 'application/pdf',
+  doc: 'application/msword',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xls: 'application/vnd.ms-excel',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  ppt: 'application/vnd.ms-powerpoint',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
   mp4: 'video/mp4',
   m4v: 'video/mp4',
+  mkv: 'video/x-matroska',
+  avi: 'video/x-msvideo',
   webm: 'video/webm',
   mov: 'video/quicktime',
   '3gp': 'video/3gpp',
@@ -28,11 +37,31 @@ const PREVIEW_MIME = {
   md: 'text/plain; charset=utf-8',
   csv: 'text/csv; charset=utf-8',
   json: 'application/json; charset=utf-8',
+  zip: 'application/zip',
+  rar: 'application/vnd.rar',
+  '7z': 'application/x-7z-compressed',
+  apk: 'application/vnd.android.package-archive',
 };
 
 export function mimeTypeForFile(fileName) {
   const ext = String(fileName ?? '').split('.').pop()?.toLowerCase() ?? '';
   return PREVIEW_MIME[ext] ?? 'application/octet-stream';
+}
+
+function asciiFallbackName(fileName) {
+  const cleaned = String(fileName || 'fichier')
+    .replace(/[\r\n"\\]/g, '_')
+    .replace(/[^\x20-\x7e]/g, '_');
+  return cleaned || 'fichier';
+}
+
+function contentDispositionHeader(type, fileName) {
+  const fallback = asciiFallbackName(fileName);
+  const encoded = encodeURIComponent(String(fileName || 'fichier')).replace(
+    /['()*]/g,
+    (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+  return `${type}; filename="${fallback}"; filename*=UTF-8''${encoded}`;
 }
 
 export function createDownloadRouter() {
@@ -44,7 +73,12 @@ export function createDownloadRouter() {
       next(new ApiError(404, 'DOWNLOAD_EXPIRED', 'Ce lien de téléchargement a expiré.'));
       return;
     }
+    const mime = ticket.mimeType ?? mimeTypeForFile(ticket.fileName);
+    res.setHeader('Content-Type', mime);
+    res.setHeader('Content-Disposition', contentDispositionHeader('attachment', ticket.fileName));
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Content-SHA256', ticket.sha256);
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition, Content-Type, X-Content-SHA256');
     res.setHeader('Cache-Control', 'no-store');
     res.on('finish', () => {
       if (ticket.recorded) return;
@@ -70,7 +104,7 @@ export function createDownloadRouter() {
         })
         .catch((error) => console.error('Historique non enregistré :', error));
     });
-    res.download(ticket.filePath, ticket.fileName, (error) => {
+    res.sendFile(ticket.filePath, { headers: { 'Content-Type': mime } }, (error) => {
       if (error && !res.headersSent) next(error);
     });
   });
@@ -83,10 +117,10 @@ export function createDownloadRouter() {
     }
     const mime = ticket.mimeType ?? mimeTypeForFile(ticket.fileName);
     res.setHeader('Content-Type', mime);
-    res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(ticket.fileName)}`);
+    res.setHeader('Content-Disposition', contentDispositionHeader('inline', ticket.fileName));
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'no-store');
-    res.sendFile(ticket.filePath, (error) => {
+    res.sendFile(ticket.filePath, { headers: { 'Content-Type': mime } }, (error) => {
       if (error && !res.headersSent) next(error);
     });
   });

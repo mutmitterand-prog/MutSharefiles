@@ -6,6 +6,7 @@ import {
   upsertGlobalTransfer,
 } from '@/services/transferTracker';
 import { createControl, uploadFile, type UploadControl } from '@/services/uploader';
+import { createLocalId } from '@/utils/id';
 
 const MAX_PARALLEL = 2;
 
@@ -189,7 +190,7 @@ export function useUploadQueue(config: QueueConfig) {
   const enqueue = useCallback(
     (files: File[], policy: UploadPolicy = 'ask') => {
       const created = files.map<QueueItem>((file) => ({
-        key: `${file.name}-${file.size}-${crypto.randomUUID()}`,
+        key: `${file.name}-${file.size}-${createLocalId()}`,
         file,
         status: 'waiting',
         sent: 0,

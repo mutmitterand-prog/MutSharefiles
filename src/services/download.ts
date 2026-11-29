@@ -5,6 +5,7 @@ import {
   removeGlobalTransfer,
   upsertGlobalTransfer,
 } from './transferTracker';
+import { createLocalId } from '@/utils/id';
 
 interface Ticket {
   url: string;
@@ -176,7 +177,7 @@ export async function downloadToDevice(
   // Dans l'APK Android, téléchargement direct en flux dans le processus de l'app (WifiBinder, 100 % hors ligne).
   const lan = getLanPlugin();
   if (lan?.download) {
-    const transferId = `download-${crypto.randomUUID()}`;
+    const transferId = `download-${createLocalId()}`;
     upsertGlobalTransfer({
       id: transferId,
       direction: 'download',
@@ -247,7 +248,7 @@ export async function downloadToDevice(
     return { status: 'native', fileName: ticket.fileName, mimeType: guessedMime };
   }
 
-  const transferId = `download-${crypto.randomUUID()}`;
+  const transferId = `download-${createLocalId()}`;
   upsertGlobalTransfer({
     id: transferId,
     direction: 'download',

@@ -7,10 +7,12 @@ import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
 import android.provider.MediaStore;
+import android.provider.OpenableColumns;
 import android.webkit.MimeTypeMap;
 import androidx.core.content.FileProvider;
 import com.getcapacitor.JSArray;
@@ -85,7 +87,7 @@ public class LanPlugin extends Plugin {
         String baseUrl = getBridge().getLocalUrl();
         if (baseUrl == null || baseUrl.isEmpty()) baseUrl = "https://localhost";
         String query = "";
-        if ("scan".equals(action) || "usb".equals(action) || "share".equals(action)) {
+        if ("scan".equals(action) || "usb".equals(action) || "share".equals(action) || "home".equals(action)) {
             query = "?action=" + action;
         }
         final String targetUrl = baseUrl + "/index.html" + query;
@@ -497,6 +499,51 @@ public class LanPlugin extends Plugin {
         }
     }
 
+    private static String mediaStoreMimeFor(String name) {
+        int dot = name.lastIndexOf('.');
+        String ext = dot > 0 && dot < name.length() - 1 ? name.substring(dot + 1).toLowerCase() : "";
+        if (ext.isEmpty()) return null;
+        String sysMime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
+        if (sysMime != null && !sysMime.isEmpty() && !"application/octet-stream".equalsIgnoreCase(sysMime)) {
+            return sysMime;
+        }
+        return null;
+    }
+
+    private static Uri createDownloadMediaStoreEntry(ContentResolver cr, String name, String relFolder) throws IOException {
+        String relPath = Environment.DIRECTORY_DOWNLOADS + "/" + relFolder;
+        String safeMime = mediaStoreMimeFor(name);
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.Downloads.DISPLAY_NAME, name);
+        if (safeMime != null) {
+            values.put(MediaStore.Downloads.MIME_TYPE, safeMime);
+        }
+        values.put(MediaStore.Downloads.RELATIVE_PATH, relPath);
+        values.put(MediaStore.Downloads.IS_PENDING, 1);
+        Uri target = null;
+        try {
+            target = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+        } catch (IllegalArgumentException ignored) {
+            target = null;
+        }
+        if (target == null && safeMime != null) {
+            values.remove(MediaStore.Downloads.MIME_TYPE);
+            target = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+        }
+        if (target == null) throw new IOException("Impossible de créer le fichier dans Téléchargements.");
+        return target;
+    }
+
+    private static String queryDisplayName(ContentResolver cr, Uri uri, String fallback) {
+        try (Cursor c = cr.query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst() && !c.isNull(0)) {
+                String n = c.getString(0);
+                if (n != null && !n.isEmpty()) return n;
+            }
+        } catch (Exception ignored) { /* repli */ }
+        return fallback;
+    }
+
     private static File uniqueFile(File dir, String name) {
         File f = new File(dir, name);
         int dot = name.lastIndexOf('.');
@@ -643,13 +690,7 @@ public class LanPlugin extends Plugin {
                     String relFolder = subFolder.isEmpty() ? "TRANSFERT" : "TRANSFERT/" + subFolder;
                     OutputStream out;
                     if (Build.VERSION.SDK_INT >= 29) {
-                        ContentValues values = new ContentValues();
-                        values.put(MediaStore.Downloads.DISPLAY_NAME, name);
-                        values.put(MediaStore.Downloads.MIME_TYPE, mime);
-                        values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/" + relFolder);
-                        values.put(MediaStore.Downloads.IS_PENDING, 1);
-                        target = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
-                        if (target == null) throw new IOException("Impossible de créer le fichier dans Téléchargements.");
+                        target = createDownloadMediaStoreEntry(cr, name, relFolder);
                         out = cr.openOutputStream(target);
                     } else {
                         File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), relFolder);
@@ -666,10 +707,12 @@ public class LanPlugin extends Plugin {
                         closeOut.flush();
                     }
 
+                    String savedName = name;
                     if (target != null) {
                         ContentValues done = new ContentValues();
                         done.put(MediaStore.Downloads.IS_PENDING, 0);
                         cr.update(target, done, null, null);
+                        savedName = queryDisplayName(cr, target, name);
                     }
 
                     String contentUri = target != null
@@ -677,7 +720,7 @@ public class LanPlugin extends Plugin {
                         : FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".transfert.files", legacy).toString();
 
                     JSObject result = new JSObject();
-                    result.put("name", name);
+                    result.put("name", savedName);
                     result.put("bytes", received);
                     result.put("path", "Téléchargements/" + relFolder);
                     result.put("contentUri", contentUri);
@@ -715,14 +758,25 @@ public class LanPlugin extends Plugin {
     @PluginMethod
     public void openDownloadedFile(PluginCall call) {
         String rawUri = call.getString("contentUri", "");
-        String mimeType = call.getString("mimeType", "application/octet-stream");
+        String mimeType = call.getString("mimeType", "");
         if (rawUri == null || rawUri.isEmpty()) {
             call.reject("Fichier introuvable.");
             return;
         }
         try {
+            Uri uri = Uri.parse(rawUri);
+            if (mimeType == null || mimeType.isEmpty() || "application/octet-stream".equalsIgnoreCase(mimeType)) {
+                String detected = getContext().getContentResolver().getType(uri);
+                if (detected != null && !detected.isEmpty() && !"application/octet-stream".equalsIgnoreCase(detected)) {
+                    mimeType = detected;
+                } else {
+                    String display = queryDisplayName(getContext().getContentResolver(), uri, "");
+                    String guessed = display.isEmpty() ? "application/octet-stream" : mimeFor(display);
+                    mimeType = "application/octet-stream".equalsIgnoreCase(guessed) ? "*/*" : guessed;
+                }
+            }
             Intent intent = new Intent(Intent.ACTION_VIEW);
-            intent.setDataAndType(Uri.parse(rawUri), mimeType);
+            intent.setDataAndType(uri, mimeType);
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
             getContext().startActivity(intent);
             call.resolve();

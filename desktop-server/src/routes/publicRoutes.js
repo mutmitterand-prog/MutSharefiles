@@ -10,6 +10,7 @@ export function createPublicRouter() {
   router.get('/info', async (req, res) => {
     // Lecture seule et publique : permet à l'application Android de vérifier que le PC répond.
     res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cache-Control', 'no-store');
     const settings = await getSettings();
     res.json({
       appName: APP_NAME,
@@ -27,10 +28,12 @@ export function createPublicRouter() {
     }
     const ip = req.socket.remoteAddress?.replace('::ffff:', '') ?? 'inconnue';
     const result = createPairingRequest({ token: body.token, deviceName: body.deviceName, ip });
+    res.setHeader('Cache-Control', 'no-store');
     res.status(201).json(result);
   });
 
   router.get('/pairing/requests/:id', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     res.json(getPairingRequestStatus(req.params.id));
   });
 

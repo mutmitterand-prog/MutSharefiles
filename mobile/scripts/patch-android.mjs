@@ -129,7 +129,9 @@ import android.os.Build;
 import android.os.Environment;
 import android.provider.OpenableColumns;
 import android.webkit.URLUtil;
+import android.webkit.WebView;
 import android.widget.Toast;
+import androidx.activity.OnBackPressedCallback;
 import com.getcapacitor.BridgeActivity;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -137,8 +139,28 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class MainActivity extends BridgeActivity {
+    private static final Pattern CD_UTF8 = Pattern.compile("filename\\\\*\\\\s*=\\\\s*UTF-8''([^;\\\\s]+)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern CD_PLAIN = Pattern.compile("filename\\\\s*=\\\\s*\\"([^\\"]+)\\"|filename\\\\s*=\\\\s*([^;\\\\s]+)", Pattern.CASE_INSENSITIVE);
+
+    private static String extractDownloadFileName(String url, String contentDisposition, String mimeType) {
+        if (contentDisposition != null && !contentDisposition.isEmpty()) {
+            Matcher mUtf8 = CD_UTF8.matcher(contentDisposition);
+            if (mUtf8.find()) {
+                String decoded = Uri.decode(mUtf8.group(1));
+                if (decoded != null && !decoded.trim().isEmpty()) return safeShareName(decoded);
+            }
+            Matcher mPlain = CD_PLAIN.matcher(contentDisposition);
+            if (mPlain.find()) {
+                String raw = mPlain.group(1) != null ? mPlain.group(1) : mPlain.group(2);
+                if (raw != null && !raw.trim().isEmpty()) return safeShareName(raw);
+            }
+        }
+        return safeShareName(URLUtil.guessFileName(url, contentDisposition, mimeType));
+    }
     private static boolean isAllowedLocalHttpUrl(String raw) {
         if (raw == null || raw.isEmpty()) return false;
         Uri u = Uri.parse(raw);
@@ -275,6 +297,33 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(LanPlugin.class);
         super.onCreate(savedInstanceState);
         WifiBinder.start(getApplicationContext());
+        final OnBackPressedCallback backCallback = new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                final OnBackPressedCallback self = this;
+                if (getBridge() == null || getBridge().getWebView() == null) {
+                    self.setEnabled(false);
+                    getOnBackPressedDispatcher().onBackPressed();
+                    self.setEnabled(true);
+                    return;
+                }
+                final WebView webView = getBridge().getWebView();
+                webView.evaluateJavascript(
+                    "(function(){try{return window.__transfertHandleBack ? Boolean(window.__transfertHandleBack()) : false;}catch(e){return false;}})()",
+                    value -> {
+                        if ("true".equals(value)) {
+                            return;
+                        }
+                        runOnUiThread(() -> {
+                            self.setEnabled(false);
+                            getOnBackPressedDispatcher().onBackPressed();
+                            self.setEnabled(true);
+                        });
+                    }
+                );
+            }
+        };
+        getOnBackPressedDispatcher().addCallback(this, backCallback);
     }
 
     @Override
@@ -292,16 +341,19 @@ public class MainActivity extends BridgeActivity {
                 Toast.makeText(MainActivity.this, "Ce type de téléchargement n'est pas pris en charge.", Toast.LENGTH_LONG).show();
                 return;
             }
-            String fileName = URLUtil.guessFileName(url, contentDisposition, mimeType);
+            String fileName = extractDownloadFileName(url, contentDisposition, mimeType);
             DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url));
             request.setTitle(fileName);
+            if (mimeType != null && !mimeType.isEmpty() && !"application/octet-stream".equalsIgnoreCase(mimeType)) {
+                request.setMimeType(mimeType);
+            }
             request.setAllowedOverMetered(true);
             request.setAllowedOverRoaming(true);
             request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-            request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName);
+            request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "TRANSFERT/" + fileName);
             DownloadManager manager = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
             manager.enqueue(request);
-            Toast.makeText(MainActivity.this, "Téléchargement : " + fileName + " (dossier Téléchargements)", Toast.LENGTH_LONG).show();
+            Toast.makeText(MainActivity.this, "Téléchargement : " + fileName + " (Téléchargements/TRANSFERT)", Toast.LENGTH_LONG).show();
         });
         handleTransfertIntent(getIntent());
     }
@@ -365,6 +417,63 @@ public class UsbStoragePlugin extends Plugin {
         Uri u = Uri.parse(raw);
         if (raw.contains("/document/")) return u;
         return DocumentsContract.buildDocumentUriUsingTree(u, DocumentsContract.getTreeDocumentId(u));
+    }
+
+    private boolean isSafDirectoryWritable(ContentResolver cr, Uri treeUri, Uri dirUri) {
+        if (dirUri != null) {
+            try (Cursor c = cr.query(dirUri, new String[]{DocumentsContract.Document.COLUMN_FLAGS}, null, null, null)) {
+                if (c != null && c.moveToFirst() && !c.isNull(0)) {
+                    int flags = c.getInt(0);
+                    int writeFlags = DocumentsContract.Document.FLAG_DIR_SUPPORTS_CREATE | DocumentsContract.Document.FLAG_SUPPORTS_WRITE;
+                    if ((flags & writeFlags) != 0) return true;
+                    return false;
+                }
+            } catch (Exception ignored) { /* repli */ }
+        }
+        if (treeUri != null) {
+            DocumentFile treeDoc = DocumentFile.fromTreeUri(getContext(), treeUri);
+            if (treeDoc != null && treeDoc.canWrite()) return true;
+        }
+        if (dirUri != null) {
+            DocumentFile singleDoc = DocumentFile.fromSingleUri(getContext(), dirUri);
+            if (singleDoc != null && singleDoc.canWrite()) return true;
+        }
+        return false;
+    }
+
+    private static String mediaStoreMimeFor(String name) {
+        int dot = name.lastIndexOf('.');
+        String ext = dot > 0 && dot < name.length() - 1 ? name.substring(dot + 1).toLowerCase() : "";
+        if (ext.isEmpty()) return null;
+        String sysMime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
+        if (sysMime != null && !sysMime.isEmpty() && !"application/octet-stream".equalsIgnoreCase(sysMime)) {
+            return sysMime;
+        }
+        return null;
+    }
+
+    private static Uri createDownloadMediaStoreEntry(ContentResolver cr, String name, String relFolder) throws IOException {
+        String relPath = Environment.DIRECTORY_DOWNLOADS + "/" + relFolder;
+        String safeMime = mediaStoreMimeFor(name);
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.Downloads.DISPLAY_NAME, name);
+        if (safeMime != null) {
+            values.put(MediaStore.Downloads.MIME_TYPE, safeMime);
+        }
+        values.put(MediaStore.Downloads.RELATIVE_PATH, relPath);
+        values.put(MediaStore.Downloads.IS_PENDING, 1);
+        Uri target = null;
+        try {
+            target = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+        } catch (IllegalArgumentException ignored) {
+            target = null;
+        }
+        if (target == null && safeMime != null) {
+            values.remove(MediaStore.Downloads.MIME_TYPE);
+            target = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+        }
+        if (target == null) throw new IOException("Impossible de créer " + name);
+        return target;
     }
 
     @PluginMethod public void pickUsb(PluginCall call) {
@@ -442,8 +551,8 @@ public class UsbStoragePlugin extends Plugin {
             JSArray items = new JSArray();
             for (JSObject item : entries) items.put(item);
 
-            DocumentFile docDir = DocumentFile.fromSingleUri(getContext(), resolveTargetFolderUri(raw, treeRaw));
-            boolean writable = docDir != null && docDir.canWrite();
+            Uri targetDirUri = resolveTargetFolderUri(raw, treeRaw);
+            boolean writable = isSafDirectoryWritable(cr, tree, targetDirUri);
             JSObject out = new JSObject();
             out.put("name", folderName);
             out.put("writable", writable);
@@ -495,13 +604,7 @@ public class UsbStoragePlugin extends Plugin {
             try {
                 OutputStream out;
                 if (Build.VERSION.SDK_INT >= 29) {
-                    ContentValues values = new ContentValues();
-                    values.put(MediaStore.Downloads.DISPLAY_NAME, name);
-                    values.put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream");
-                    values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/TRANSFERT-USB");
-                    values.put(MediaStore.Downloads.IS_PENDING, 1);
-                    target = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
-                    if (target == null) throw new IOException("Impossible de créer le fichier dans Téléchargements");
+                    target = createDownloadMediaStoreEntry(cr, name, "TRANSFERT-USB");
                     out = cr.openOutputStream(target);
                 } else {
                     File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "TRANSFERT-USB");
@@ -560,13 +663,7 @@ public class UsbStoragePlugin extends Plugin {
             try {
                 OutputStream out;
                 if (Build.VERSION.SDK_INT >= 29) {
-                    ContentValues values = new ContentValues();
-                    values.put(MediaStore.Downloads.DISPLAY_NAME, fname);
-                    values.put(MediaStore.Downloads.MIME_TYPE, fmime);
-                    values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/TRANSFERT-USB/" + relDir);
-                    values.put(MediaStore.Downloads.IS_PENDING, 1);
-                    target = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
-                    if (target == null) throw new IOException("Impossible de créer " + fname);
+                    target = createDownloadMediaStoreEntry(cr, fname, "TRANSFERT-USB/" + relDir);
                     out = cr.openOutputStream(target);
                 } else {
                     File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "TRANSFERT-USB/" + relDir);
@@ -668,11 +765,16 @@ public class UsbStoragePlugin extends Plugin {
 
     @PluginMethod public void openExternal(PluginCall call) {
         String rawUri = call.getString("contentUri", "");
-        String mime = call.getString("mimeType", "application/octet-stream");
+        String mime = call.getString("mimeType", "");
         if (rawUri == null || rawUri.isEmpty()) { call.reject("Fichier introuvable"); return; }
         try {
+            Uri uri = Uri.parse(rawUri);
+            if (mime == null || mime.isEmpty() || "application/octet-stream".equalsIgnoreCase(mime)) {
+                String detected = getContext().getContentResolver().getType(uri);
+                mime = (detected != null && !detected.isEmpty() && !"application/octet-stream".equalsIgnoreCase(detected)) ? detected : "*/*";
+            }
             Intent intent = new Intent(Intent.ACTION_VIEW);
-            intent.setDataAndType(Uri.parse(rawUri), mime);
+            intent.setDataAndType(uri, mime);
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
             getContext().startActivity(intent);
             call.resolve();
@@ -711,37 +813,71 @@ public class UsbStoragePlugin extends Plugin {
         }
         if (sources.isEmpty()) { call.reject("Aucun fichier sélectionné"); return; }
 
+        copying = true;
+        cancelRequested = false;
+        copyDone = 0;
+        copyTotal = 0;
+        copyName = sources.size() + " fichier(s)";
+        UsbTransferService.start(getContext(), "Envoi vers support USB", copyName);
+
         new Thread(() -> {
             ContentResolver cr = getContext().getContentResolver();
             String treeRaw = getContext().getSharedPreferences("usb_storage", 0).getString("tree", null);
-            Uri parentDocUri = resolveTargetFolderUri(pendingTargetUri != null ? pendingTargetUri : call.getString("uri"), call.getString("treeUri") != null ? call.getString("treeUri") : treeRaw);
-            if (parentDocUri == null) { call.reject("Dossier USB introuvable"); return; }
-
-            DocumentFile parentDoc = DocumentFile.fromSingleUri(getContext(), parentDocUri);
-            if (parentDoc == null || !parentDoc.canWrite()) {
-                call.reject("Le support USB est en lecture seule ou débranché");
+            String effectiveTree = call.getString("treeUri") != null ? call.getString("treeUri") : treeRaw;
+            Uri parentDocUri = resolveTargetFolderUri(pendingTargetUri != null ? pendingTargetUri : call.getString("uri"), effectiveTree);
+            if (parentDocUri == null) {
+                copying = false;
+                UsbTransferService.stop(getContext());
+                call.reject("Dossier USB introuvable");
                 return;
             }
 
             try {
-                String lastName = "";
+                long totalBytes = 0;
+                List<String> names = new ArrayList<>();
+                List<String> mimes = new ArrayList<>();
                 for (Uri source : sources) {
                     String name = "fichier";
                     try (Cursor c = cr.query(source, null, null, null, null)) {
                         if (c != null && c.moveToFirst()) {
                             int i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                            int sIdx = c.getColumnIndex(OpenableColumns.SIZE);
                             if (i >= 0 && !c.isNull(i)) name = c.getString(i);
+                            if (sIdx >= 0 && !c.isNull(sIdx)) totalBytes += Math.max(0L, c.getLong(sIdx));
                         }
-                    }
+                    } catch (Exception ignored) { /* repli */ }
+                    names.add(name);
                     String mime = cr.getType(source);
-                    if (mime == null) mime = "application/octet-stream";
+                    if (mime == null || mime.isEmpty()) {
+                        int dot = name.lastIndexOf('.');
+                        String ext = dot > 0 && dot < name.length() - 1 ? name.substring(dot + 1).toLowerCase() : "";
+                        mime = !ext.isEmpty() ? MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) : null;
+                    }
+                    if (mime == null || mime.isEmpty()) mime = "application/octet-stream";
+                    mimes.add(mime);
+                }
+                copyTotal = totalBytes;
+
+                String lastName = "";
+                long accumulated = 0;
+                for (int idx = 0; idx < sources.size(); idx++) {
+                    if (cancelRequested) throw new IOException("Copie annulée");
+                    Uri source = sources.get(idx);
+                    String name = names.get(idx);
+                    String mime = mimes.get(idx);
+                    copyName = name;
                     Uri destUri = DocumentsContract.createDocument(cr, parentDocUri, mime, name);
-                    if (destUri == null) throw new IOException("Impossible de créer « " + name + " » sur le support USB");
+                    if (destUri == null) throw new IOException("Impossible de créer « " + name + " » sur le support USB (lecture seule ou permissions insuffisantes).");
                     try (InputStream in = cr.openInputStream(source); OutputStream out = cr.openOutputStream(destUri)) {
                         if (in == null || out == null) throw new IOException("Flux indisponible");
                         byte[] buffer = new byte[1024 * 1024];
                         int n;
-                        while ((n = in.read(buffer)) >= 0) out.write(buffer, 0, n);
+                        while ((n = in.read(buffer)) >= 0) {
+                            if (cancelRequested) throw new IOException("Copie annulée");
+                            out.write(buffer, 0, n);
+                            accumulated += n;
+                            copyDone = accumulated;
+                        }
                         out.flush();
                     } catch (Exception e) {
                         try { DocumentsContract.deleteDocument(cr, destUri); } catch (Exception ignored) { /* ignoré */ }
@@ -751,10 +887,14 @@ public class UsbStoragePlugin extends Plugin {
                 }
                 JSObject resultJson = new JSObject();
                 resultJson.put("count", sources.size());
+                resultJson.put("bytes", accumulated);
                 resultJson.put("name", sources.size() == 1 ? lastName : sources.size() + " fichiers");
                 call.resolve(resultJson);
             } catch (Exception e) {
                 call.reject("Échec de copie vers USB : " + e.getMessage());
+            } finally {
+                copying = false;
+                UsbTransferService.stop(getContext());
             }
         }, "saf-copy-up").start();
     }
@@ -810,13 +950,7 @@ public class UsbStoragePlugin extends Plugin {
                         try {
                             OutputStream out;
                             if (Build.VERSION.SDK_INT >= 29) {
-                                ContentValues v = new ContentValues();
-                                v.put(MediaStore.Downloads.DISPLAY_NAME, nm);
-                                v.put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream");
-                                v.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/TRANSFERT-USB");
-                                v.put(MediaStore.Downloads.IS_PENDING, 1);
-                                target = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
-                                if (target == null) throw new IOException("Impossible de créer " + nm);
+                                target = createDownloadMediaStoreEntry(cr, nm, "TRANSFERT-USB");
                                 out = cr.openOutputStream(target);
                             } else {
                                 File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "TRANSFERT-USB");

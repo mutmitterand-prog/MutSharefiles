@@ -10,6 +10,7 @@ import {
   openNativeLauncher,
   savePairedPcSession,
 } from '@/services/nativeBridge';
+import { registerBackHandler } from '@/utils/backHandler';
 import PhonePairingPage from './PhonePairingPage';
 import PhoneUnpairedPage from './PhoneUnpairedPage';
 import PhoneHomePage from './PhoneHomePage';
@@ -36,7 +37,7 @@ export default function PhoneApp() {
   const { theme, toggleTheme } = useTheme();
   const [page, setPage] = useState<PhonePage>('home');
   const [session, setSession] = useState<Session>({ status: 'checking' });
-  const [pairToken] = useState(() => new URLSearchParams(window.location.search).get('pair'));
+  const [pairToken, setPairToken] = useState(() => new URLSearchParams(window.location.search).get('pair'));
 
   const disconnect = useCallback(() => {
     deviceSession.clear();
@@ -100,14 +101,35 @@ export default function PhoneApp() {
     };
   }, [session]);
 
+  const handlePaired = useCallback((token: string, computerName: string) => {
+    setPairToken(null);
+    window.history.replaceState(null, '', '/');
+    setSession({ status: 'paired', token, computerName });
+  }, []);
+
+  useEffect(() => {
+    if (pairToken || session.status !== 'paired') return;
+    return registerBackHandler(() => {
+      const ev = new CustomEvent('transfert:back', { cancelable: true });
+      window.dispatchEvent(ev);
+      if (ev.defaultPrevented) return true;
+      if (page !== 'home') {
+        setPage('home');
+        return true;
+      }
+      if (hasNativeApp()) {
+        void openNativeLauncher('home');
+        return true;
+      }
+      return false;
+    });
+  }, [pairToken, session.status, page]);
+
   if (pairToken) {
     return (
       <PhonePairingPage
         pairToken={pairToken}
-        onPaired={(token, computerName) => {
-          window.history.replaceState(null, '', '/');
-          setSession({ status: 'paired', token, computerName });
-        }}
+        onPaired={handlePaired}
       />
     );
   }

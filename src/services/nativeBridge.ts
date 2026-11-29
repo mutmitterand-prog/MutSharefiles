@@ -6,7 +6,7 @@ export interface PendingShareItem {
 }
 
 interface NativeLanPlugin {
-  openLauncher?: (options?: { action?: 'usb' | 'scan' | 'share' | '' }) => Promise<void>;
+  openLauncher?: (options?: { action?: 'usb' | 'scan' | 'share' | 'home' | '' }) => Promise<void>;
   savePairedPc?: (options: { origin: string; token: string; computerName: string }) => Promise<void>;
   getPairedPc?: () => Promise<{ paired: boolean; origin?: string; token?: string; computerName?: string }>;
   clearPairedPc?: () => Promise<void>;
@@ -44,7 +44,7 @@ export function hasNativeApp(): boolean {
   return Boolean(cap.Plugins?.Lan?.openLauncher);
 }
 
-export async function openNativeLauncher(action?: 'usb' | 'scan' | 'share'): Promise<boolean> {
+export async function openNativeLauncher(action?: 'usb' | 'scan' | 'share' | 'home'): Promise<boolean> {
   const openLauncher = getLan()?.openLauncher;
   if (typeof openLauncher !== 'function') return false;
   await openLauncher({ action: action ?? '' });

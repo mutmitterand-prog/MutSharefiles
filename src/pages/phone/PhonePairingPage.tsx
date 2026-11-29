@@ -1,8 +1,9 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { CheckCircle2, ExternalLink, HardDrive, Loader2, Smartphone } from 'lucide-react';
 import { Button, Card, ErrorBanner } from '@/components/ui';
 import { apiRequest, deviceSession } from '@/services/api';
 import { buildNativeAppIntentUrl, hasNativeApp, isAndroidBrowser, openNativeLauncher } from '@/services/nativeBridge';
+import { registerBackHandler } from '@/utils/backHandler';
 import type { DeviceInfo } from '@/types';
 
 interface Props {
@@ -25,6 +26,16 @@ export default function PhonePairingPage({ pairToken, onPaired }: Props) {
   const [state, setState] = useState<'idle' | 'waiting' | 'rejected' | 'expired' | 'error'>('idle');
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  const computerNameRef = useRef<string | null>(null);
+  computerNameRef.current = computerName;
+
+  useEffect(() => {
+    if (!hasNativeApp()) return;
+    return registerBackHandler(() => {
+      void openNativeLauncher('home');
+      return true;
+    });
+  }, []);
 
   useEffect(() => {
     apiRequest<{ computerName: string }>('/api/info')
@@ -35,16 +46,17 @@ export default function PhonePairingPage({ pairToken, onPaired }: Props) {
   useEffect(() => {
     if (!requestId) return;
     let active = true;
+    let timer = 0;
     const check = async () => {
       try {
         const status = await apiRequest<PairingStatus>(`/api/pairing/requests/${requestId}`);
-        if (!active) return;
         if (status.status === 'accepted' && status.deviceToken && status.device) {
           deviceSession.save(status.deviceToken, status.device.name);
           localStorage.setItem(DEFAULT_NAME_KEY, status.device.name);
-          onPaired(status.deviceToken, computerName ?? 'Ordinateur');
+          onPaired(status.deviceToken, computerNameRef.current ?? 'Ordinateur');
           return;
         }
+        if (!active) return;
         if (status.status === 'rejected') setState('rejected');
         else if (status.status === 'expired') setState('expired');
         else timer = window.setTimeout(check, 1500);
@@ -54,12 +66,12 @@ export default function PhonePairingPage({ pairToken, onPaired }: Props) {
         setState('error');
       }
     };
-    let timer = window.setTimeout(check, 1500);
+    timer = window.setTimeout(check, 1500);
     return () => {
       active = false;
       window.clearTimeout(timer);
     };
-  }, [requestId, computerName, onPaired]);
+  }, [requestId, onPaired]);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -140,7 +152,7 @@ export default function PhonePairingPage({ pairToken, onPaired }: Props) {
         )}
 
         {hasNativeApp() && (
-          <Button variant="secondary" className="w-full" onClick={() => void openNativeLauncher()}>
+          <Button variant="secondary" className="w-full" onClick={() => void openNativeLauncher('home')}>
             <HardDrive size={16} /> Retour à l'accueil / USB OTG
           </Button>
         )}

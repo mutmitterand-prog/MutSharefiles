@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   ChevronRight,
   Download,
@@ -90,6 +90,39 @@ export default function PhoneFilesPage({ token }: Props) {
     parts.pop();
     setLocation({ ...location, path: parts.join('/') });
   };
+
+  useEffect(() => {
+    const onBack = (ev: Event) => {
+      if (previewTarget) {
+        ev.preventDefault();
+        setPreviewTarget(null);
+        return;
+      }
+      if (analyzingEntry) {
+        ev.preventDefault();
+        setAnalyzingEntry(null);
+        return;
+      }
+      if (aiSearch) {
+        ev.preventDefault();
+        setAiSearch(null);
+        setAiQuery('');
+        return;
+      }
+      if (location) {
+        ev.preventDefault();
+        if (location.path) {
+          const parts = location.path.split('/').filter(Boolean);
+          parts.pop();
+          setLocation({ ...location, path: parts.join('/') });
+        } else {
+          setLocation(null);
+        }
+      }
+    };
+    window.addEventListener('transfert:back', onBack);
+    return () => window.removeEventListener('transfert:back', onBack);
+  }, [previewTarget, analyzingEntry, aiSearch, location]);
 
   const receiveFile = async (entry: FolderEntry) => {
     if (!location) return;

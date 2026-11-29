@@ -178,6 +178,12 @@ function SendToPc({ token }: Props) {
             }}
           />
         </label>
+        {roots.error && (
+          <div className="mt-4"><ErrorBanner message={roots.error.message} /></div>
+        )}
+        {!roots.data && !roots.error && (
+          <p className="mt-3 text-center text-xs text-slate-500">Préparation du dossier de réception sur le PC…</p>
+        )}
         {roots.data && !rootId && (
           <div className="mt-4"><ErrorBanner message="Aucun dossier partagé n'est configuré sur le PC." /></div>
         )}
@@ -235,6 +241,17 @@ function ReceiveFromPc({ token }: Props) {
       void outbox.refresh();
     }
   });
+
+  useEffect(() => {
+    const onBack = (ev: Event) => {
+      if (previewTarget) {
+        ev.preventDefault();
+        setPreviewTarget(null);
+      }
+    };
+    window.addEventListener('transfert:back', onBack);
+    return () => window.removeEventListener('transfert:back', onBack);
+  }, [previewTarget]);
 
   const receive = async (item: OutboxItem) => {
     setError(null);

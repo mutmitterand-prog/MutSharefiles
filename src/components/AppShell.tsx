@@ -48,8 +48,9 @@ export function AppShell<T extends string>({
             <NavButton key={item.id} item={item} active={active === item.id} onSelect={onSelect} />
           ))}
         </nav>
-        <div className="mt-auto flex items-center justify-between px-2 pt-6">
+        <div className="mt-auto flex items-center justify-between gap-2 px-2 pt-6">
           <ThemeButton theme={theme} onToggle={onToggleTheme} />
+          {headerRight}
         </div>
       </aside>
 

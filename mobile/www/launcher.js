@@ -619,8 +619,32 @@
     }
   }
 
+  function renderHomeState() {
+    var pcCard = $('paired-pc-card');
+    if (pcCard) {
+      if (pairedPc.paired) {
+        $('paired-pc-name').textContent = pairedPc.computerName || 'PC connecté';
+        $('paired-pc-origin').textContent = pairedPc.origin;
+        pcCard.hidden = false;
+      } else {
+        pcCard.hidden = true;
+      }
+    }
+    var resumeBtn = $('usb-resume');
+    if (resumeBtn) {
+      if (usbMode !== null && !usbExplorerOpen) {
+        $('usb-resume-title').textContent = usbDriveMeta.deviceName || usbCurrentName || 'Support USB connecté';
+        $('usb-resume-sub').textContent = (usbDriveMeta.type ? usbDriveMeta.type + ' · ' : '') + "Rouvrir l'explorateur sans réinitialiser";
+        resumeBtn.hidden = false;
+      } else {
+        resumeBtn.hidden = true;
+      }
+    }
+  }
+
   async function refreshPendingShares() {
     await refreshPairedPc();
+    renderHomeState();
     var lan = lanPlugin();
     if (!lan || typeof lan.getPendingShares !== 'function') {
       pendingShareItems = [];
@@ -635,6 +659,7 @@
       pendingShareItems = [];
     }
     renderShareBanner();
+    renderHomeState();
     if (usbExplorerOpen) updateExplorerHeader();
   }
 
@@ -763,6 +788,22 @@
     $('home').hidden = open;
     $('usb-explorer').hidden = !open;
     if (open) window.scrollTo(0, 0);
+    renderHomeState();
+  }
+
+  function minimizeExplorer() {
+    closePreview();
+    closeActionModal();
+    closePcImportModal();
+    userMinimizedUsb = true;
+    setExplorerOpen(false);
+  }
+
+  async function resumeExplorer() {
+    if (usbMode === null) return;
+    userMinimizedUsb = false;
+    setExplorerOpen(true);
+    await refreshUsb();
   }
 
   function resetUsbUi() {
@@ -858,8 +899,12 @@
     metaParts.push(usbWritable ? 'Lecture et écriture' : 'Lecture seule');
     $('usb-drive-meta').textContent = metaParts.join(' · ');
 
+    $('usb-open-pc').hidden = !pairedPc.paired;
     $('usb-write-bar').hidden = !usbWritable;
     $('usb-from-pc').hidden = !(usbWritable && pairedPc.paired);
+    $('usb-readonly-bar').hidden = usbWritable;
+    $('usb-try-saf').hidden = usbWritable || usbMode !== 'direct';
+    $('usb-ro-open-pc').hidden = usbWritable || !pairedPc.paired;
     if (!usbWritable) $('usb-mkdir-form').hidden = true;
 
     if (usbWritable && pendingSharePaths.length > 0) {
@@ -1911,6 +1956,8 @@
       setEntryAlert('Fonction disponible uniquement dans l\u2019APK Android avec OTG.', 'error');
       return;
     }
+    userMinimizedUsb = false;
+    userEjected = false;
     setEntryAlert('');
     try {
       var result = await plugin.pickUsb();
@@ -2092,12 +2139,66 @@
   });
 
   var userEjected = false;
+  var userMinimizedUsb = false;
   var autoPermissionAttempted = {};
-  $('usb-eject').addEventListener('click', function () { userEjected = true; });
+  $('usb-eject').addEventListener('click', function () { userEjected = true; userMinimizedUsb = false; });
   $('usb-direct').addEventListener('click', function () {
     userEjected = false;
+    userMinimizedUsb = false;
     autoPermissionAttempted = {};
   });
+  $('usb-home').addEventListener('click', minimizeExplorer);
+  $('usb-resume').addEventListener('click', resumeExplorer);
+  $('open-paired-pc').addEventListener('click', function () {
+    if (pairedPc.paired) openPc(pairedPc.origin, null, false);
+  });
+  $('usb-open-pc').addEventListener('click', function () {
+    if (pairedPc.paired) openPc(pairedPc.origin, null, false);
+  });
+  $('usb-ro-open-pc').addEventListener('click', function () {
+    if (pairedPc.paired) openPc(pairedPc.origin, null, false);
+  });
+  $('usb-try-saf').addEventListener('click', function () {
+    $('usb-connect').click();
+  });
+
+  window.__transfertHandleBack = function () {
+    if (!$('usb-preview-modal').hidden) {
+      closePreview();
+      return true;
+    }
+    if (!$('usb-action-modal').hidden) {
+      closeActionModal();
+      return true;
+    }
+    if (!$('pc-import-modal').hidden) {
+      closePcImportModal();
+      return true;
+    }
+    if (!$('scanner').hidden) {
+      stopScan();
+      return true;
+    }
+    if (usbExplorerOpen) {
+      if (selectMode) {
+        clearSelection();
+        renderUsb(usbItems);
+        return true;
+      }
+      if (!$('usb-mkdir-form').hidden) {
+        $('usb-mkdir-form').hidden = true;
+        $('usb-mkdir-name').value = '';
+        return true;
+      }
+      if (usbStack.length > 0) {
+        $('usb-up').click();
+        return true;
+      }
+      minimizeExplorer();
+      return true;
+    }
+    return false;
+  };
 
   async function autoDetectUsb(allowPrompt) {
     var plugin = directPlugin();
@@ -2125,6 +2226,7 @@
   if (dp && typeof dp.addListener === 'function') {
     dp.addListener('usbAttached', function (ev) {
       userEjected = false;
+      userMinimizedUsb = false;
       if (ev && ev.id) delete autoPermissionAttempted[ev.id];
       else autoPermissionAttempted = {};
       setTimeout(function () { autoDetectUsb(true); }, 650);
@@ -2132,6 +2234,7 @@
     dp.addListener('usbDetached', function () {
       closePreview();
       if (usbMode === 'direct') {
+        userMinimizedUsb = false;
         resetUsbUi();
         setEntryAlert('Support USB débranché.', 'error');
       }
@@ -2141,7 +2244,7 @@
   document.addEventListener('visibilitychange', function () {
     if (document.visibilityState === 'visible') {
       refreshPendingShares();
-      if (!userEjected) autoDetectUsb(true);
+      if (!userEjected && !userMinimizedUsb && usbMode === null) autoDetectUsb(true);
     }
   });
 
@@ -2155,6 +2258,10 @@
   } else if (bootAction === 'usb') {
     window.history.replaceState(null, '', window.location.pathname);
     $('usb-direct').click();
+  } else if (bootAction === 'home') {
+    window.history.replaceState(null, '', window.location.pathname);
+    userMinimizedUsb = true;
+    refreshPendingShares();
   } else if (bootAction === 'share') {
     window.history.replaceState(null, '', window.location.pathname);
     refreshPendingShares();

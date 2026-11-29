@@ -575,6 +575,17 @@ public class UsbDirectPlugin extends Plugin {
         }
     }
 
+    private static String mediaStoreMimeFor(String name) {
+        int dot = name.lastIndexOf('.');
+        String ext = dot > 0 && dot < name.length() - 1 ? name.substring(dot + 1).toLowerCase() : "";
+        if (ext.isEmpty()) return null;
+        String sysMime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
+        if (sysMime != null && !sysMime.isEmpty() && !"application/octet-stream".equalsIgnoreCase(sysMime)) {
+            return sysMime;
+        }
+        return null;
+    }
+
     private long copyEntryToDownloads(FileSystemReader fs, FsEntry entry, String subFolder, long baseDone) throws IOException {
         ContentResolver cr = getContext().getContentResolver();
         Uri target = null;
@@ -584,12 +595,23 @@ public class UsbDirectPlugin extends Plugin {
         try {
             OutputStream out;
             if (Build.VERSION.SDK_INT >= 29) {
+                String safeMime = mediaStoreMimeFor(name);
                 ContentValues v = new ContentValues();
                 v.put(MediaStore.Downloads.DISPLAY_NAME, name);
-                v.put(MediaStore.Downloads.MIME_TYPE, mimeFor(name));
+                if (safeMime != null) {
+                    v.put(MediaStore.Downloads.MIME_TYPE, safeMime);
+                }
                 v.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/TRANSFERT-USB" + (subFolder.isEmpty() ? "" : "/" + subFolder));
                 v.put(MediaStore.Downloads.IS_PENDING, 1);
-                target = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+                try {
+                    target = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+                } catch (IllegalArgumentException ignored) {
+                    target = null;
+                }
+                if (target == null && safeMime != null) {
+                    v.remove(MediaStore.Downloads.MIME_TYPE);
+                    target = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+                }
                 if (target == null) throw new IOException("Impossible de créer le fichier dans Téléchargements");
                 out = cr.openOutputStream(target);
             } else {
@@ -813,11 +835,16 @@ public class UsbDirectPlugin extends Plugin {
     @PluginMethod
     public void openExternal(PluginCall call) {
         String rawUri = call.getString("contentUri", "");
-        String mime = call.getString("mimeType", "application/octet-stream");
+        String mime = call.getString("mimeType", "");
         if (rawUri == null || rawUri.isEmpty()) { call.reject("Fichier introuvable."); return; }
         try {
+            Uri uri = Uri.parse(rawUri);
+            if (mime == null || mime.isEmpty() || "application/octet-stream".equalsIgnoreCase(mime)) {
+                String detected = getContext().getContentResolver().getType(uri);
+                mime = (detected != null && !detected.isEmpty() && !"application/octet-stream".equalsIgnoreCase(detected)) ? detected : "*/*";
+            }
             Intent intent = new Intent(Intent.ACTION_VIEW);
-            intent.setDataAndType(Uri.parse(rawUri), mime);
+            intent.setDataAndType(uri, mime);
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
             getContext().startActivity(intent);
             call.resolve();
