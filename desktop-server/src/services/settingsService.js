@@ -108,3 +108,17 @@ export async function removeSharedFolder(rootId) {
   await saveSettings(settings);
   return settings;
 }
+
+export async function setPrimarySharedFolder(rootId) {
+  const settings = await getSettings();
+  const index = settings.sharedFolders.findIndex((folder) => folder.id === rootId);
+  if (index === -1) {
+    throw new ApiError(404, 'FOLDER_NOT_FOUND', 'Ce dossier partagé n\'existe pas.');
+  }
+  if (index > 0) {
+    const [selected] = settings.sharedFolders.splice(index, 1);
+    settings.sharedFolders.unshift(selected);
+    await saveSettings(settings);
+  }
+  return settings;
+}

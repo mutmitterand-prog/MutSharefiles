@@ -1,8 +1,10 @@
 package com.transfert.app;
 
 import android.Manifest;
+import android.app.DownloadManager;
 import android.content.ActivityNotFoundException;
 import android.content.ContentResolver;
+import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
@@ -38,6 +40,10 @@ import java.net.URL;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.List;
 
 /** Sonde réseau, navigation locale, session partagée et téléchargement avec reprise natifs (WifiBinder, sans Internet). */
 @CapacitorPlugin(
@@ -785,5 +791,306 @@ public class LanPlugin extends Plugin {
         } catch (Exception e) {
             call.reject("Ouverture impossible : " + e.getMessage());
         }
+    }
+
+    private void collectLegacyDownloads(File root, File dir, List<JSObject> out) {
+        File[] list = dir.listFiles();
+        if (list == null) return;
+        String authority = getContext().getPackageName() + ".transfert.files";
+        for (File f : list) {
+            if (f.isDirectory()) {
+                collectLegacyDownloads(root, f, out);
+                continue;
+            }
+            if (!f.isFile()) continue;
+            String relParent = "";
+            try {
+                File parent = f.getParentFile();
+                if (parent != null && !parent.equals(root)) {
+                    String rootPath = root.getCanonicalPath();
+                    String parentPath = parent.getCanonicalPath();
+                    if (parentPath.startsWith(rootPath + File.separator)) {
+                        relParent = parentPath.substring(rootPath.length() + 1).replace(File.separatorChar, '/');
+                    }
+                }
+            } catch (IOException ignored) { /* repli */ }
+            JSObject item = new JSObject();
+            item.put("name", f.getName());
+            item.put("size", f.length());
+            item.put("modifiedAt", f.lastModified());
+            item.put("mimeType", mimeFor(f.getName()));
+            item.put("subFolder", relParent);
+            item.put("contentUri", FileProvider.getUriForFile(getContext(), authority, f).toString());
+            out.add(item);
+        }
+    }
+
+    @PluginMethod
+    public void listLocalDownloads(final PluginCall call) {
+        new Thread(new Runnable() {
+            @Override public void run() {
+                List<JSObject> itemsList = new ArrayList<>();
+                try {
+                    if (Build.VERSION.SDK_INT >= 29) {
+                        ContentResolver cr = getContext().getContentResolver();
+                        String baseRel = Environment.DIRECTORY_DOWNLOADS + "/TRANSFERT";
+                        String[] cols = new String[]{
+                            MediaStore.Downloads._ID,
+                            MediaStore.Downloads.DISPLAY_NAME,
+                            MediaStore.Downloads.SIZE,
+                            MediaStore.Downloads.DATE_MODIFIED,
+                            MediaStore.Downloads.MIME_TYPE,
+                            MediaStore.Downloads.RELATIVE_PATH
+                        };
+                        String sel = MediaStore.Downloads.IS_PENDING + " = 0 AND ("
+                            + MediaStore.Downloads.RELATIVE_PATH + " = ? OR "
+                            + MediaStore.Downloads.RELATIVE_PATH + " = ? OR "
+                            + MediaStore.Downloads.RELATIVE_PATH + " LIKE ?)";
+                        String[] args = new String[]{ baseRel, baseRel + "/", baseRel + "/%" };
+                        try (Cursor c = cr.query(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cols, sel, args, MediaStore.Downloads.DATE_MODIFIED + " DESC")) {
+                            if (c != null) {
+                                int idCol = c.getColumnIndexOrThrow(MediaStore.Downloads._ID);
+                                int nameCol = c.getColumnIndexOrThrow(MediaStore.Downloads.DISPLAY_NAME);
+                                int sizeCol = c.getColumnIndexOrThrow(MediaStore.Downloads.SIZE);
+                                int modCol = c.getColumnIndexOrThrow(MediaStore.Downloads.DATE_MODIFIED);
+                                int mimeCol = c.getColumnIndexOrThrow(MediaStore.Downloads.MIME_TYPE);
+                                int relCol = c.getColumnIndexOrThrow(MediaStore.Downloads.RELATIVE_PATH);
+                                while (c.moveToNext()) {
+                                    long id = c.getLong(idCol);
+                                    String name = c.isNull(nameCol) ? "fichier" : c.getString(nameCol);
+                                    long size = c.isNull(sizeCol) ? 0L : Math.max(0L, c.getLong(sizeCol));
+                                    long modSec = c.isNull(modCol) ? 0L : Math.max(0L, c.getLong(modCol));
+                                    String mime = c.isNull(mimeCol) ? "" : c.getString(mimeCol);
+                                    if (mime == null || mime.isEmpty() || "application/octet-stream".equalsIgnoreCase(mime)) {
+                                        mime = mimeFor(name);
+                                    }
+                                    String rel = c.isNull(relCol) ? "" : c.getString(relCol);
+                                    String sub = "";
+                                    if (rel.startsWith(baseRel + "/")) {
+                                        sub = rel.substring((baseRel + "/").length());
+                                        while (sub.endsWith("/")) sub = sub.substring(0, sub.length() - 1);
+                                    }
+                                    Uri itemUri = ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, id);
+                                    JSObject row = new JSObject();
+                                    row.put("name", name);
+                                    row.put("size", size);
+                                    row.put("modifiedAt", modSec * 1000L);
+                                    row.put("mimeType", mime);
+                                    row.put("subFolder", sub);
+                                    row.put("contentUri", itemUri.toString());
+                                    itemsList.add(row);
+                                }
+                            }
+                        }
+                    } else {
+                        File rootDir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "TRANSFERT");
+                        if (rootDir.exists() && rootDir.isDirectory()) {
+                            collectLegacyDownloads(rootDir, rootDir, itemsList);
+                            Collections.sort(itemsList, new Comparator<JSObject>() {
+                                @Override public int compare(JSObject a, JSObject b) {
+                                    return Long.compare(b.optLong("modifiedAt", 0L), a.optLong("modifiedAt", 0L));
+                                }
+                            });
+                        }
+                    }
+                    JSArray items = new JSArray();
+                    for (JSObject item : itemsList) items.put(item);
+                    JSObject out = new JSObject();
+                    out.put("folder", "Téléchargements/TRANSFERT");
+                    out.put("items", items);
+                    call.resolve(out);
+                } catch (Exception e) {
+                    call.reject("Impossible de lister Téléchargements/TRANSFERT : " + e.getMessage());
+                }
+            }
+        }, "lan-list-downloads").start();
+    }
+
+    @PluginMethod
+    public void openDownloadsFolder(PluginCall call) {
+        try {
+            Uri folderUri = Uri.parse("content://com.android.externalstorage.documents/document/primary%3ADownload%2FTRANSFERT");
+            Intent dirIntent = new Intent(Intent.ACTION_VIEW);
+            dirIntent.setDataAndType(folderUri, "vnd.android.document/directory");
+            dirIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            getContext().startActivity(dirIntent);
+            call.resolve();
+            return;
+        } catch (Exception ignored) { /* repli sur le gestionnaire de téléchargements */ }
+        try {
+            Intent dlIntent = new Intent(DownloadManager.ACTION_VIEW_DOWNLOADS);
+            dlIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(dlIntent);
+            call.resolve();
+        } catch (Exception e) {
+            call.reject("Impossible d'ouvrir le gestionnaire de fichiers Android.");
+        }
+    }
+
+    @PluginMethod
+    public void sendLocalFilesToPc(final PluginCall call) {
+        if (sharing) { call.reject("Un envoi est déjà en cours."); return; }
+        final String origin = call.getString("origin", "");
+        final String deviceToken = call.getString("deviceToken", "");
+        final String requestedRootId = call.getString("rootId", "");
+        final String requestedFolder = safeSubFolder(call.getString("folder", ""));
+        final JSArray urisArr = call.getArray("uris");
+        final JSArray namesArr = call.getArray("names");
+
+        if (origin == null || origin.isEmpty() || deviceToken == null || deviceToken.isEmpty()) {
+            call.reject("PC non associé.");
+            return;
+        }
+        try {
+            URL parsed = new URL(origin);
+            if (!"http".equals(parsed.getProtocol()) && !"https".equals(parsed.getProtocol())) {
+                call.reject("Adresse du PC invalide.");
+                return;
+            }
+        } catch (Exception e) {
+            call.reject("Adresse du PC invalide.");
+            return;
+        }
+        if (urisArr == null || urisArr.length() == 0) {
+            call.reject("Aucun fichier sélectionné.");
+            return;
+        }
+
+        final ContentResolver cr = getContext().getContentResolver();
+        final List<Uri> uriList = new ArrayList<>();
+        final List<String> nameList = new ArrayList<>();
+        final List<Long> sizeList = new ArrayList<>();
+        long total = 0;
+        for (int i = 0; i < urisArr.length(); i++) {
+            String rawUri = urisArr.optString(i, "");
+            if (rawUri.isEmpty()) continue;
+            Uri u = Uri.parse(rawUri);
+            if (!"content".equalsIgnoreCase(u.getScheme())) continue;
+            String preferredName = namesArr != null ? namesArr.optString(i, "") : "";
+            String finalName = safeName(preferredName.isEmpty() ? queryDisplayName(cr, u, "fichier") : preferredName);
+            long sz = -1L;
+            try (Cursor c = cr.query(u, new String[]{OpenableColumns.SIZE}, null, null, null)) {
+                if (c != null && c.moveToFirst() && !c.isNull(0)) {
+                    sz = Math.max(0L, c.getLong(0));
+                }
+            } catch (Exception ignored) { /* recalculé à la lecture */ }
+            uriList.add(u);
+            nameList.add(finalName);
+            sizeList.add(sz);
+            if (sz > 0) total += sz;
+        }
+        if (uriList.isEmpty()) {
+            call.reject("Fichiers introuvables sur le téléphone.");
+            return;
+        }
+
+        sharing = true;
+        shareCancelled = false;
+        shareDone = 0;
+        shareTotal = total;
+        shareName = nameList.get(0);
+        UsbTransferService.start(getContext(), "Envoi vers le PC", uriList.size() + " fichier(s)");
+
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    String rootId = requestedRootId;
+                    if (rootId == null || rootId.isEmpty()) {
+                        org.json.JSONObject rootsJson = new org.json.JSONObject(httpJson(origin + "/api/device/roots", "GET", deviceToken, null));
+                        org.json.JSONArray arr = rootsJson.optJSONArray("items");
+                        if (arr == null || arr.length() == 0) throw new IOException("Aucun dossier partagé sur le PC.");
+                        rootId = arr.getJSONObject(0).getString("id");
+                    }
+                    long accumulated = 0;
+                    byte[] buf = new byte[1024 * 1024];
+                    for (int idx = 0; idx < uriList.size(); idx++) {
+                        if (shareCancelled) throw new IOException("Envoi annulé");
+                        Uri u = uriList.get(idx);
+                        String fname = nameList.get(idx);
+                        shareName = fname;
+
+                        MessageDigest sha = MessageDigest.getInstance("SHA-256");
+                        long exactSize = 0;
+                        try (InputStream in = cr.openInputStream(u)) {
+                            if (in == null) throw new IOException("Impossible de lire « " + fname + " »");
+                            int n;
+                            while ((n = in.read(buf)) >= 0) {
+                                if (shareCancelled) throw new IOException("Envoi annulé");
+                                sha.update(buf, 0, n);
+                                exactSize += n;
+                            }
+                        }
+                        if (sizeList.get(idx) < 0) shareTotal += exactSize;
+
+                        org.json.JSONObject body = new org.json.JSONObject();
+                        body.put("name", fname);
+                        body.put("size", exactSize);
+                        body.put("sha256", toHex(sha.digest()));
+                        body.put("rootId", rootId);
+                        if (!requestedFolder.isEmpty()) body.put("folder", requestedFolder);
+                        body.put("policy", "rename");
+
+                        org.json.JSONObject session = new org.json.JSONObject(httpJson(origin + "/api/device/uploads", "POST", deviceToken, body.toString()));
+                        String uploadId = session.getString("id");
+                        long offset = session.optLong("offset", 0L);
+
+                        try (InputStream upIn = cr.openInputStream(u)) {
+                            if (upIn == null) throw new IOException("Flux de lecture indisponible");
+                            long toSkip = offset;
+                            while (toSkip > 0) {
+                                long skipped = upIn.skip(toSkip);
+                                if (skipped <= 0) {
+                                    int r = upIn.read(buf, 0, (int) Math.min(buf.length, toSkip));
+                                    if (r <= 0) break;
+                                    toSkip -= r;
+                                } else {
+                                    toSkip -= skipped;
+                                }
+                            }
+                            while (offset < exactSize) {
+                                if (shareCancelled) throw new IOException("Envoi annulé");
+                                int want = (int) Math.min(buf.length, exactSize - offset);
+                                int filled = 0;
+                                while (filled < want) {
+                                    int r = upIn.read(buf, filled, want - filled);
+                                    if (r <= 0) break;
+                                    filled += r;
+                                }
+                                if (filled <= 0) break;
+                                HttpURLConnection up = (HttpURLConnection) new URL(origin + "/api/device/uploads/" + uploadId + "/chunk?offset=" + offset).openConnection();
+                                try {
+                                    up.setRequestMethod("PATCH");
+                                    up.setConnectTimeout(15000);
+                                    up.setReadTimeout(30000);
+                                    up.setDoOutput(true);
+                                    up.setFixedLengthStreamingMode(filled);
+                                    up.setRequestProperty("Authorization", "Bearer " + deviceToken);
+                                    up.setRequestProperty("Content-Type", "application/octet-stream");
+                                    try (OutputStream os = up.getOutputStream()) { os.write(buf, 0, filled); }
+                                    int st = up.getResponseCode();
+                                    if (st < 200 || st >= 300) throw new IOException("Bloc refusé par le PC (HTTP " + st + ")");
+                                    offset += filled;
+                                    shareDone = accumulated + offset;
+                                } finally {
+                                    up.disconnect();
+                                }
+                            }
+                        }
+                        httpJson(origin + "/api/device/uploads/" + uploadId + "/complete", "POST", deviceToken, "{}");
+                        accumulated += exactSize;
+                        shareDone = accumulated;
+                    }
+                    JSObject res = new JSObject();
+                    res.put("files", uriList.size());
+                    res.put("bytes", accumulated);
+                    call.resolve(res);
+                } catch (Exception e) {
+                    call.reject("Envoi vers le PC impossible : " + e.getMessage());
+                } finally {
+                    sharing = false;
+                    UsbTransferService.stop(getContext());
+                }
+            }
+        }, "lan-send-local").start();
     }
 }

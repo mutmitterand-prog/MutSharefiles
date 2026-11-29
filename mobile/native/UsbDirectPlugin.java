@@ -601,7 +601,7 @@ public class UsbDirectPlugin extends Plugin {
                 if (safeMime != null) {
                     v.put(MediaStore.Downloads.MIME_TYPE, safeMime);
                 }
-                v.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/TRANSFERT-USB" + (subFolder.isEmpty() ? "" : "/" + subFolder));
+                v.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/TRANSFERT" + (subFolder.isEmpty() ? "" : "/" + subFolder));
                 v.put(MediaStore.Downloads.IS_PENDING, 1);
                 try {
                     target = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
@@ -615,8 +615,8 @@ public class UsbDirectPlugin extends Plugin {
                 if (target == null) throw new IOException("Impossible de créer le fichier dans Téléchargements");
                 out = cr.openOutputStream(target);
             } else {
-                File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "TRANSFERT-USB" + (subFolder.isEmpty() ? "" : "/" + subFolder));
-                if (!dir.exists() && !dir.mkdirs()) throw new IOException("Impossible de créer le dossier TRANSFERT-USB");
+                File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "TRANSFERT" + (subFolder.isEmpty() ? "" : "/" + subFolder));
+                if (!dir.exists() && !dir.mkdirs()) throw new IOException("Impossible de créer le dossier TRANSFERT");
                 legacy = uniqueFile(dir, name);
                 out = new FileOutputStream(legacy);
             }

@@ -408,6 +408,57 @@ test('temps réel SSE (/api/device/events) : notification immédiate de révocat
   assert.equal(after.status, 401);
 });
 
+test('routes locales : chemin disque, téléchargement local, historique avec destination et dossier par défaut', async () => {
+  // 1. Le chemin disque n'est exposé qu'aux routes locales, jamais aux appareils distants.
+  const localListing = await call('GET', '/api/local/files?root=partage&path=');
+  assert.equal(localListing.status, 200);
+  assert.equal(localListing.json.root.diskPath, await fs.realpath(sharedDir));
+
+  const deviceListing = await call('GET', '/api/device/files?root=partage&path=', { token: globalThis.deviceToken2 });
+  assert.equal(deviceListing.status, 200);
+  assert.equal(deviceListing.json.root.diskPath, undefined);
+  assert.equal(deviceListing.json.root.rootPath, undefined);
+
+  // 2. Téléchargement local (/api/local/files/download) et blocage de traversée.
+  const dl = await fetch(`${BASE}/api/local/files/download?root=partage&path=${encodeURIComponent('Sous/Dossier/photo test.jpg')}`);
+  assert.equal(dl.status, 200);
+  assert.match(dl.headers.get('content-disposition') ?? '', /^attachment;/);
+  assert.equal(dl.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(dl.headers.get('content-type'), 'image/jpeg');
+  const dlBuf = Buffer.from(await dl.arrayBuffer());
+  assert.equal(sha(dlBuf), sha(await fs.readFile(path.join(sharedDir, 'Sous', 'Dossier', 'photo test.jpg'))));
+
+  const badDl = await call('GET', '/api/local/files/download?root=partage&path=..%2Fsecret.txt');
+  assert.equal(badDl.status, 400);
+
+  const badOpen = await call('POST', '/api/local/files/open-location', { body: { rootId: 'partage', path: '../secret' } });
+  assert.equal(badOpen.status, 400);
+
+  // 3. L'historique enregistre rootId et relativePath pour permettre l'accès direct côté PC.
+  const hist = await call('GET', '/api/local/history');
+  assert.equal(hist.status, 200);
+  const uploadEntry = hist.json.items.find((item) => item.direction === 'android_to_pc' && item.fileName === 'photo test.jpg' && item.status === 'completed');
+  assert.ok(uploadEntry);
+  assert.equal(uploadEntry.rootId, 'partage');
+  assert.equal(uploadEntry.relativePath, 'Sous/Dossier/photo test.jpg');
+
+  // 4. Changement du dossier partagé principal (réception par défaut).
+  const secondDir = await fs.mkdtemp(path.join(os.tmpdir(), 'transfert-second-'));
+  try {
+    const added = await call('POST', '/api/local/settings/shared-folders', { body: { label: 'Second', path: secondDir } });
+    assert.equal(added.status, 201);
+    const settingsAfterAdd = await call('GET', '/api/local/settings');
+    const secondFolder = settingsAfterAdd.json.sharedFolders.find((f) => f.label === 'Second');
+    assert.ok(secondFolder);
+    const promote = await call('PUT', `/api/local/settings/shared-folders/${secondFolder.id}/primary`, { body: {} });
+    assert.equal(promote.status, 200);
+    const settingsAfterPromote = await call('GET', '/api/local/settings');
+    assert.equal(settingsAfterPromote.json.sharedFolders[0].id, secondFolder.id);
+  } finally {
+    await fs.rm(secondDir, { recursive: true, force: true });
+  }
+});
+
 // Exécuté en dernier : sature volontairement la limite anti-bruteforce du jumelage pour 127.0.0.1.
 test('jumelage : le code est à usage unique et les tentatives erronées sont limitées', async () => {
   const pairing = await call('POST', '/api/local/pairing/renew');

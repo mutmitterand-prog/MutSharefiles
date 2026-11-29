@@ -169,6 +169,30 @@
         <ul id="usb-volumes" class="clean-list"></ul>
       </div>
     </section>
+
+    <section id="phone-folder-card" class="card phone-folder-card" aria-labelledby="phone-folder-title">
+      <div class="section-head">
+        <div>
+          <h2 id="phone-folder-title">Dossier du téléphone</h2>
+          <p class="hint">Téléchargements/TRANSFERT · PC et USB OTG réunis.</p>
+        </div>
+      </div>
+
+      <button id="open-phone-folder" class="btn-usb-primary" type="button">
+        <span class="btn-icon-box" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+          </svg>
+        </span>
+        <span class="btn-text-stack">
+          <strong>Ouvrir le dossier TRANSFERT</strong>
+          <small id="phone-folder-count" class="tabular">Fichiers reçus du PC et copiés depuis l'USB</small>
+        </span>
+        <svg class="chevron" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polyline points="9 18 15 12 9 6" />
+        </svg>
+      </button>
+    </section>
   </main>
 
   <section id="usb-explorer" class="explorer" hidden aria-label="Explorateur USB">
@@ -392,6 +416,57 @@
       </div>
       <p id="pc-import-status" class="usb-alert" hidden role="status"></p>
       <ul id="pc-import-list" class="clean-list pc-import-list"></ul>
+    </div>
+  </section>
+
+  <section id="phone-folder-modal" class="sheet-overlay" hidden role="dialog" aria-modal="true" aria-labelledby="phone-folder-modal-title">
+    <div class="sheet-dialog sheet-dialog-tall">
+      <div class="sheet-head">
+        <div class="phone-folder-head-text">
+          <h3 id="phone-folder-modal-title">Dossier du téléphone</h3>
+          <p class="sheet-sub">Téléchargements/TRANSFERT</p>
+        </div>
+        <div class="phone-folder-head-actions">
+          <button id="phone-folder-refresh" class="icon-btn" type="button" aria-label="Actualiser">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="23 4 23 10 17 10" />
+              <polyline points="1 20 1 14 7 14" />
+              <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
+            </svg>
+          </button>
+          <button id="phone-folder-close" class="icon-btn" type="button" aria-label="Fermer">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <button id="phone-folder-system" class="btn-outline-row" type="button">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+          <polyline points="15 3 21 3 21 9" />
+          <line x1="10" y1="14" x2="21" y2="3" />
+        </svg>
+        <span>Ouvrir dans Fichiers Android</span>
+      </button>
+
+      <div id="phone-folder-progress" class="transfer-card" hidden role="status" aria-live="polite">
+        <div class="transfer-top">
+          <div class="transfer-info">
+            <strong id="phone-folder-progress-name">Envoi vers le PC…</strong>
+            <small id="phone-folder-progress-meta" class="tabular"></small>
+          </div>
+          <button id="phone-folder-progress-cancel" class="btn-cancel-sm" type="button">Annuler</button>
+        </div>
+        <div class="progress-track progress-track-lg">
+          <div id="phone-folder-progress-fill" class="progress-fill"></div>
+        </div>
+      </div>
+
+      <p id="phone-folder-status" class="usb-alert" hidden role="status" aria-live="polite"></p>
+      <ul id="phone-folder-list" class="clean-list pc-import-list"></ul>
     </div>
   </section>
 

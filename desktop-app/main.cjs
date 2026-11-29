@@ -1,6 +1,6 @@
 // Application Windows TRANSFERT : lance le serveur local avec le Node.js intégré à Electron,
 // affiche l'interface dans une fenêtre et ajoute une icône dans la zone de notification.
-const { app, BrowserWindow, Menu, Tray, dialog, nativeImage, shell } = require('electron');
+const { app, BrowserWindow, Menu, Tray, dialog, nativeImage, session, shell } = require('electron');
 const { execFile, spawn } = require('node:child_process');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -295,6 +295,13 @@ if (!app.requestSingleInstanceLock()) {
   app.on('second-instance', openApp);
 
   app.whenReady().then(async () => {
+    session.defaultSession.on('will-download', (_event, item) => {
+      const fileName = path.basename(item.getFilename() || 'fichier');
+      item.setSaveDialogOptions({
+        title: 'Enregistrer dans un dossier',
+        defaultPath: path.join(app.getPath('downloads'), fileName),
+      });
+    });
     tray = new Tray(nativeImage.createFromPath(ICON).resize({ width: 32, height: 32 }));
     tray.on('click', openApp);
     updateTrayMenu();

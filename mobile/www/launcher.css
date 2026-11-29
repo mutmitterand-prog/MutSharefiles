@@ -1562,4 +1562,53 @@ input:focus {
   gap: 8px;
 }
 
+.phone-folder-card .btn-usb-primary {
+  margin-top: 14px;
+}
+
+.phone-folder-head-text {
+  min-width: 0;
+  flex: 1;
+}
+
+.phone-folder-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+
+.phone-folder-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.phone-folder-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.btn-row-secondary {
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: 11px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--fg);
+  font-weight: 600;
+  font-size: 13px;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+.btn-row-open:disabled,
+.btn-row-secondary:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
 

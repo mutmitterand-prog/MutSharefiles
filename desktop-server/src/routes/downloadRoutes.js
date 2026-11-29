@@ -55,7 +55,7 @@ function asciiFallbackName(fileName) {
   return cleaned || 'fichier';
 }
 
-function contentDispositionHeader(type, fileName) {
+export function contentDispositionHeader(type, fileName) {
   const fallback = asciiFallbackName(fileName);
   const encoded = encodeURIComponent(String(fileName || 'fichier')).replace(
     /['()*]/g,

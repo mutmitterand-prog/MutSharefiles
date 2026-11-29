@@ -65,11 +65,16 @@ function TabButton({ active, onClick, label }: { active: boolean; onClick: () =>
 function SendToPc({ token }: Props) {
   const directoryPickerProps = { webkitdirectory: '' } as InputHTMLAttributes<HTMLInputElement> & { webkitdirectory?: string };
   const roots = usePolling(() => apiRequest<{ items: SharedFolder[] }>('/api/device/roots', { token }), 60000, [token]);
-  const rootId = roots.data?.items[0]?.id;
+  const [selectedRootId, setSelectedRootId] = useState<string>('');
+  const [targetSubfolder, setTargetSubfolder] = useState<string>('');
+  const availableRoots = roots.data?.items ?? [];
+  const activeRoot = availableRoots.find((r) => r.id === selectedRootId) ?? availableRoots[0];
+  const rootId = activeRoot?.id;
+  const cleanFolder = targetSubfolder.trim().replace(/^[/\\]+|[/\\]+$/g, '');
   const queue = useUploadQueue({
     basePath: '/api/device/uploads',
     token,
-    meta: { rootId, folder: '' },
+    meta: { rootId, folder: cleanFolder },
   });
 
   const [pendingShares, setPendingShares] = useState<PendingShareItem[]>([]);
@@ -96,7 +101,8 @@ function SendToPc({ token }: Props) {
     try {
       const res = await sendPendingAndroidSharesToPc(token, rootId);
       setPendingShares([]);
-      setShareMessage(`${res.files} fichier(s) partagé(s) envoyé(s) sur le PC (${formatBytes(res.bytes)}).`);
+      const destName = activeRoot ? ` dans « ${activeRoot.label} »` : '';
+      setShareMessage(`${res.files} fichier(s) partagé(s) envoyé(s) sur le PC${destName} (${formatBytes(res.bytes)}).`);
     } catch (err) {
       setShareError(err instanceof Error ? err.message : "Échec de l'envoi des fichiers partagés.");
     } finally {
@@ -162,10 +168,42 @@ function SendToPc({ token }: Props) {
       )}
 
       <Card>
+        {activeRoot && (
+          <div className="mb-4 space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-sm dark:border-slate-800 dark:bg-slate-800/50">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-slate-600 dark:text-slate-300">Dossier de destination sur le PC :</span>
+              {availableRoots.length > 1 ? (
+                <select
+                  value={activeRoot.id}
+                  onChange={(event) => setSelectedRootId(event.target.value)}
+                  className="min-h-[40px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium dark:border-slate-700 dark:bg-slate-900"
+                >
+                  {availableRoots.map((root) => (
+                    <option key={root.id} value={root.id}>{root.label}</option>
+                  ))}
+                </select>
+              ) : (
+                <strong className="text-teal-700 dark:text-teal-300">{activeRoot.label}</strong>
+              )}
+            </div>
+            <label className="block space-y-1">
+              <span className="text-xs text-slate-500 dark:text-slate-400">Sous-dossier sur le PC (facultatif)</span>
+              <input
+                type="text"
+                value={targetSubfolder}
+                onChange={(event) => setTargetSubfolder(event.target.value)}
+                placeholder="Ex : Photos ou Documents/2026"
+                className="min-h-[40px] w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm outline-none focus:border-teal-500 dark:border-slate-700 dark:bg-slate-900"
+              />
+            </label>
+          </div>
+        )}
         <label className="flex cursor-pointer flex-col items-center gap-3 rounded-xl border-2 border-dashed border-slate-300 px-5 py-10 text-center transition active:bg-teal-50 dark:border-slate-700 dark:active:bg-teal-500/5">
           <FileUp size={36} className="text-teal-600 dark:text-teal-400" />
           <span className="font-medium">Choisir des fichiers</span>
-          <span className="text-sm text-slate-500 dark:text-slate-400">Ils seront enregistrés dans le dossier partagé du PC.</span>
+          <span className="text-sm text-slate-500 dark:text-slate-400">
+            Ils seront enregistrés sur le PC dans « {activeRoot?.label ?? 'Reçus'}{cleanFolder ? `/${cleanFolder}` : ''} ».
+          </span>
           <input
             type="file"
             multiple
@@ -272,7 +310,7 @@ function ReceiveFromPc({ token }: Props) {
         setNotice({ text: 'Téléchargement annulé.' });
       } else {
         setNotice({
-          text: `Enregistré dans Téléchargements : ${result.fileName ?? item.name}`,
+          text: `Enregistré dans Téléchargements/TRANSFERT : ${result.fileName ?? item.name}`,
           contentUri: result.contentUri,
           mimeType: result.mimeType,
         });

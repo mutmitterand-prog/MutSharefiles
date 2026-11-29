@@ -21,6 +21,8 @@ export function recordTransfer(entry) {
       size: entry.size,
       deviceId: entry.deviceId ?? null,
       deviceName: entry.deviceName,
+      rootId: entry.rootId ?? null,
+      relativePath: entry.relativePath ?? null,
       status: entry.status,
       error: entry.error ?? null,
       startedAt: startedAt.toISOString(),

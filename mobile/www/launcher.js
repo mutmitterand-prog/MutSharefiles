@@ -660,7 +660,193 @@
     }
     renderShareBanner();
     renderHomeState();
+    refreshPhoneFolderCount();
     if (usbExplorerOpen) updateExplorerHeader();
+  }
+
+  // ---- Dossier du téléphone (Téléchargements/TRANSFERT) ----------------------------------
+
+  var phoneFolderProgressTimer = null;
+
+  function setPhoneFolderStatus(text, kind) {
+    var el = $('phone-folder-status');
+    if (!text) {
+      el.hidden = true;
+      el.textContent = '';
+      el.className = 'usb-alert';
+      return;
+    }
+    el.textContent = text;
+    el.className = 'usb-alert' + (kind ? ' ' + kind : '');
+    el.hidden = false;
+  }
+
+  function stopPhoneFolderProgress() {
+    if (phoneFolderProgressTimer) { clearInterval(phoneFolderProgressTimer); phoneFolderProgressTimer = null; }
+    $('phone-folder-progress').hidden = true;
+    $('phone-folder-progress-fill').style.width = '0%';
+  }
+
+  async function refreshPhoneFolderCount() {
+    var countEl = $('phone-folder-count');
+    if (!countEl) return;
+    var lan = lanPlugin();
+    if (!lan || typeof lan.listLocalDownloads !== 'function') {
+      countEl.textContent = 'Accessible dans l\u2019application Android installée';
+      return;
+    }
+    try {
+      var res = await lan.listLocalDownloads();
+      var items = (res && Array.isArray(res.items)) ? res.items : [];
+      if (!items.length) {
+        countEl.textContent = 'Aucun fichier pour le moment · Téléchargements/TRANSFERT';
+      } else {
+        var totalSize = items.reduce(function (acc, it) { return acc + (it.size || 0); }, 0);
+        countEl.textContent = items.length + ' fichier' + (items.length > 1 ? 's' : '') + ' · ' + formatBytes(totalSize);
+      }
+    } catch (e) {
+      countEl.textContent = 'Fichiers reçus du PC et copiés depuis l\u2019USB';
+    }
+  }
+
+  function formatShortDate(ms) {
+    if (!ms || ms <= 0) return '';
+    try {
+      return new Date(ms).toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' });
+    } catch (e) { return ''; }
+  }
+
+  async function sendPhoneFolderItemToPc(item) {
+    var lan = lanPlugin();
+    if (!lan || typeof lan.sendLocalFilesToPc !== 'function' || !pairedPc.paired) return;
+    setPhoneFolderStatus('');
+    $('phone-folder-progress').hidden = false;
+    $('phone-folder-progress-name').textContent = 'Envoi de « ' + item.name + ' » vers ' + pairedPc.computerName + '…';
+    $('phone-folder-progress-meta').textContent = 'Préparation…';
+    $('phone-folder-progress-fill').style.width = '0%';
+
+    phoneFolderProgressTimer = setInterval(async function () {
+      try {
+        var p = await lan.shareProgress();
+        if (!p || !p.sharing) return;
+        $('phone-folder-progress-name').textContent = p.name || item.name;
+        var pct = p.total > 0 ? Math.min(100, Math.floor((p.done * 100) / p.total)) : 0;
+        $('phone-folder-progress-meta').textContent = formatBytes(p.done) + (p.total > 0 ? ' / ' + formatBytes(p.total) + ' · ' + pct + ' %' : '');
+        $('phone-folder-progress-fill').style.width = pct + '%';
+      } catch (e) { /* ignoré */ }
+    }, 350);
+
+    try {
+      await lan.sendLocalFilesToPc({
+        origin: pairedPc.origin,
+        deviceToken: pairedPc.token,
+        uris: [item.contentUri],
+        names: [item.name],
+      });
+      stopPhoneFolderProgress();
+      setPhoneFolderStatus('« ' + item.name + ' » envoyé vers « ' + pairedPc.computerName + ' ».', 'ok');
+    } catch (e) {
+      stopPhoneFolderProgress();
+      var msg = (e && e.message) ? e.message : 'Envoi vers le PC impossible.';
+      if (msg.indexOf('401') !== -1 || msg.indexOf('Session') !== -1) {
+        if (lan.clearPairedPc) await lan.clearPairedPc().catch(function () {});
+        await refreshPairedPc();
+        renderHomeState();
+      }
+      setPhoneFolderStatus(msg, 'error');
+    }
+  }
+
+  async function loadPhoneFolderItems() {
+    var ul = $('phone-folder-list');
+    ul.textContent = '';
+    var lan = lanPlugin();
+    if (!lan || typeof lan.listLocalDownloads !== 'function') {
+      setPhoneFolderStatus('Cette liste est disponible uniquement dans l\u2019application Android (APK).', 'error');
+      return;
+    }
+    setPhoneFolderStatus('Lecture du dossier Téléchargements/TRANSFERT…');
+    await refreshPairedPc();
+    renderHomeState();
+
+    try {
+      var res = await lan.listLocalDownloads();
+      var items = (res && Array.isArray(res.items)) ? res.items : [];
+      refreshPhoneFolderCount();
+      if (!items.length) {
+        setPhoneFolderStatus('Le dossier Téléchargements/TRANSFERT est vide. Les fichiers envoyés depuis le PC ou copiés depuis une clé USB apparaîtront ici.');
+        return;
+      }
+      if (!pairedPc.paired) {
+        setPhoneFolderStatus('Connectez un PC en Wi-Fi pour pouvoir envoyer directement ces fichiers vers l\u2019ordinateur.');
+      } else {
+        setPhoneFolderStatus('');
+      }
+
+      items.forEach(function (item) {
+        var li = document.createElement('li');
+        li.className = 'phone-folder-row';
+
+        var main = document.createElement('div');
+        main.className = 'row-main';
+        var title = document.createElement('span');
+        title.className = 'row-title';
+        title.textContent = item.name;
+        var subParts = [formatBytes(item.size)];
+        if (item.subFolder) subParts.push(item.subFolder);
+        var dt = formatShortDate(item.modifiedAt);
+        if (dt) subParts.push(dt);
+        var sub = document.createElement('span');
+        sub.className = 'row-sub tabular';
+        sub.textContent = subParts.join(' · ');
+        main.appendChild(title);
+        main.appendChild(sub);
+
+        var actions = document.createElement('div');
+        actions.className = 'phone-folder-actions';
+
+        var openBtn = document.createElement('button');
+        openBtn.type = 'button';
+        openBtn.className = 'btn-row-secondary';
+        openBtn.textContent = 'Ouvrir';
+        openBtn.addEventListener('click', async function () {
+          try {
+            await lan.openDownloadedFile({ contentUri: item.contentUri, mimeType: item.mimeType || '' });
+          } catch (e) {
+            setPhoneFolderStatus(e && e.message ? e.message : 'Ouverture impossible.', 'error');
+          }
+        });
+
+        var sendBtn = document.createElement('button');
+        sendBtn.type = 'button';
+        sendBtn.className = 'btn-row-open';
+        sendBtn.textContent = 'Vers PC';
+        sendBtn.disabled = !pairedPc.paired;
+        sendBtn.addEventListener('click', function () {
+          sendPhoneFolderItemToPc(item);
+        });
+
+        actions.appendChild(openBtn);
+        actions.appendChild(sendBtn);
+        li.appendChild(main);
+        li.appendChild(actions);
+        ul.appendChild(li);
+      });
+    } catch (e) {
+      setPhoneFolderStatus(e && e.message ? e.message : 'Impossible de lire le dossier.', 'error');
+    }
+  }
+
+  function openPhoneFolderModal() {
+    $('phone-folder-modal').hidden = false;
+    loadPhoneFolderItems();
+  }
+
+  function closePhoneFolderModal() {
+    stopPhoneFolderProgress();
+    $('phone-folder-modal').hidden = true;
+    $('phone-folder-list').textContent = '';
+    setPhoneFolderStatus('');
   }
 
   function stopShareProgress() {
@@ -1166,7 +1352,8 @@
       } finally {
         stopProgress();
       }
-      showToast('Enregistré : ' + (result.name || item.name) + ' (Téléchargements/TRANSFERT-USB)', false);
+      showToast('Enregistré : ' + (result.name || item.name) + ' (Téléchargements/TRANSFERT)', false);
+      refreshPhoneFolderCount();
     } catch (e) {
       showToast(e && e.message ? e.message : 'Copie annulée ou impossible.', true);
     }
@@ -1187,7 +1374,8 @@
         stopProgress();
       }
       var count = typeof result.files === 'number' ? result.files : 0;
-      showToast('Dossier enregistré : ' + (result.name || item.name) + ' (' + count + ' fichier' + (count > 1 ? 's' : '') + ' dans Téléchargements/TRANSFERT-USB)', false);
+      showToast('Dossier enregistré : ' + (result.name || item.name) + ' (' + count + ' fichier' + (count > 1 ? 's' : '') + ' dans Téléchargements/TRANSFERT)', false);
+      refreshPhoneFolderCount();
     } catch (e) {
       showToast(e && e.message ? e.message : 'Copie du dossier impossible.', true);
     }
@@ -1214,7 +1402,8 @@
       clearSelection();
       renderUsb(usbItems);
       var count = (res && res.files) || items.length;
-      showToast(count + ' fichier' + (count > 1 ? 's' : '') + ' copié' + (count > 1 ? 's' : '') + ' dans Téléchargements/TRANSFERT-USB', false);
+      showToast(count + ' fichier' + (count > 1 ? 's' : '') + ' copié' + (count > 1 ? 's' : '') + ' dans Téléchargements/TRANSFERT', false);
+      refreshPhoneFolderCount();
     } catch (e) {
       showToast(e && e.message ? e.message : 'Copie multiple impossible.', true);
     }
@@ -2162,6 +2351,31 @@
     $('usb-connect').click();
   });
 
+  $('open-phone-folder').addEventListener('click', openPhoneFolderModal);
+  $('phone-folder-close').addEventListener('click', closePhoneFolderModal);
+  $('phone-folder-refresh').addEventListener('click', loadPhoneFolderItems);
+  $('phone-folder-modal').addEventListener('click', function (ev) {
+    if (ev.target === $('phone-folder-modal')) closePhoneFolderModal();
+  });
+  $('phone-folder-system').addEventListener('click', async function () {
+    var lan = lanPlugin();
+    if (!lan || typeof lan.openDownloadsFolder !== 'function') {
+      setPhoneFolderStatus('Disponible uniquement dans l\u2019application Android (APK).', 'error');
+      return;
+    }
+    try {
+      await lan.openDownloadsFolder();
+    } catch (e) {
+      setPhoneFolderStatus(e && e.message ? e.message : 'Impossible d\u2019ouvrir Fichiers Android.', 'error');
+    }
+  });
+  $('phone-folder-progress-cancel').addEventListener('click', async function () {
+    var lan = lanPlugin();
+    if (lan && lan.cancelShareUpload) {
+      try { await lan.cancelShareUpload(); } catch (e) { /* ignoré */ }
+    }
+  });
+
   window.__transfertHandleBack = function () {
     if (!$('usb-preview-modal').hidden) {
       closePreview();
@@ -2173,6 +2387,10 @@
     }
     if (!$('pc-import-modal').hidden) {
       closePcImportModal();
+      return true;
+    }
+    if (!$('phone-folder-modal').hidden) {
+      closePhoneFolderModal();
       return true;
     }
     if (!$('scanner').hidden) {

@@ -604,11 +604,11 @@ public class UsbStoragePlugin extends Plugin {
             try {
                 OutputStream out;
                 if (Build.VERSION.SDK_INT >= 29) {
-                    target = createDownloadMediaStoreEntry(cr, name, "TRANSFERT-USB");
+                    target = createDownloadMediaStoreEntry(cr, name, "TRANSFERT");
                     out = cr.openOutputStream(target);
                 } else {
-                    File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "TRANSFERT-USB");
-                    if (!dir.exists() && !dir.mkdirs()) throw new IOException("Impossible de créer le dossier TRANSFERT-USB");
+                    File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "TRANSFERT");
+                    if (!dir.exists() && !dir.mkdirs()) throw new IOException("Impossible de créer le dossier TRANSFERT");
                     legacy = uniqueFile(dir, name);
                     out = new FileOutputStream(legacy);
                 }
@@ -663,10 +663,10 @@ public class UsbStoragePlugin extends Plugin {
             try {
                 OutputStream out;
                 if (Build.VERSION.SDK_INT >= 29) {
-                    target = createDownloadMediaStoreEntry(cr, fname, "TRANSFERT-USB/" + relDir);
+                    target = createDownloadMediaStoreEntry(cr, fname, "TRANSFERT/" + relDir);
                     out = cr.openOutputStream(target);
                 } else {
-                    File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "TRANSFERT-USB/" + relDir);
+                    File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "TRANSFERT/" + relDir);
                     if (!dir.exists() && !dir.mkdirs()) throw new IOException("Impossible de créer le dossier");
                     legacy = uniqueFile(dir, fname);
                     out = new FileOutputStream(legacy);
@@ -950,11 +950,11 @@ public class UsbStoragePlugin extends Plugin {
                         try {
                             OutputStream out;
                             if (Build.VERSION.SDK_INT >= 29) {
-                                target = createDownloadMediaStoreEntry(cr, nm, "TRANSFERT-USB");
+                                target = createDownloadMediaStoreEntry(cr, nm, "TRANSFERT");
                                 out = cr.openOutputStream(target);
                             } else {
-                                File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "TRANSFERT-USB");
-                                if (!dir.exists() && !dir.mkdirs()) throw new IOException("Impossible de créer TRANSFERT-USB");
+                                File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "TRANSFERT");
+                                if (!dir.exists() && !dir.mkdirs()) throw new IOException("Impossible de créer TRANSFERT");
                                 legacy = uniqueFile(dir, nm);
                                 out = new FileOutputStream(legacy);
                             }

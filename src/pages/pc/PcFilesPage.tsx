@@ -1,8 +1,10 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   ArrowUpDown,
   ChevronRight,
   Copy,
+  Download,
+  ExternalLink,
   Eye,
   FileText,
   Folder,
@@ -26,10 +28,14 @@ import type { AiSearchItem, AiSearchResult, FolderEntry, FolderListing, Overview
 type SortMode = 'name' | 'size' | 'date';
 type SearchMode = 'name' | 'ai';
 
-export default function PcFilesPage() {
+interface Props {
+  initialRootId?: string | null;
+}
+
+export default function PcFilesPage({ initialRootId = null }: Props) {
   const settings = usePolling(() => apiRequest<Settings>('/api/local/settings'), 60000);
   const overview = usePolling(() => apiRequest<Overview>('/api/local/overview'), 30000);
-  const [rootId, setRootId] = useState<string | null>(null);
+  const [rootId, setRootId] = useState<string | null>(initialRootId);
   const [path, setPath] = useState('');
   const [search, setSearch] = useState('');
   const [searchMode, setSearchMode] = useState<SearchMode>('name');
@@ -41,6 +47,13 @@ export default function PcFilesPage() {
   const [notice, setNotice] = useState('');
   const [analyzingEntry, setAnalyzingEntry] = useState<FolderEntry | null>(null);
   const [showOrganize, setShowOrganize] = useState(false);
+
+  useEffect(() => {
+    if (initialRootId) {
+      setRootId(initialRootId);
+      setPath('');
+    }
+  }, [initialRootId]);
 
   const activeRoot = rootId ?? settings.data?.sharedFolders[0]?.id ?? null;
 
@@ -144,11 +157,42 @@ export default function PcFilesPage() {
     if (name?.trim()) void operate('mkdir', { name: name.trim() });
   };
 
+  const openOnPc = async (targetPath: string, select = false) => {
+    if (!activeRoot) return;
+    setNotice('');
+    try {
+      await apiRequest('/api/local/files/open-location', {
+        method: 'POST',
+        body: { rootId: activeRoot, path: targetPath, select },
+      });
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Impossible d’ouvrir le dossier sur le PC.');
+    }
+  };
+
   const entryActions = (entry: FolderEntry) => {
     const parent = entry.path.includes('/') ? entry.path.slice(0, entry.path.lastIndexOf('/')) : '';
     const source = entry.path;
     return (
       <div className="flex items-center gap-1">
+        {entry.type === 'file' && (
+          <a
+            href={`/api/local/files/download?root=${encodeURIComponent(activeRoot ?? '')}&path=${encodeURIComponent(source)}`}
+            download={entry.name}
+            title="Télécharger / Enregistrer dans un dossier"
+            className="inline-flex rounded-lg p-2 text-teal-600 hover:bg-teal-50 dark:text-teal-400 dark:hover:bg-teal-500/10"
+          >
+            <Download size={16} />
+          </a>
+        )}
+        <button
+          type="button"
+          title="Afficher sur le PC"
+          onClick={() => void openOnPc(source, entry.type === 'file')}
+          className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+        >
+          <ExternalLink size={16} />
+        </button>
         {entry.type === 'file' && (
           <button
             type="button"
@@ -249,7 +293,7 @@ export default function PcFilesPage() {
         <Card className="h-fit p-3">
           <p className="px-2 pb-2 text-xs font-medium uppercase tracking-wide text-slate-500">Dossiers partagés</p>
           <ul className="space-y-1">
-            {settings.data?.sharedFolders.map((folder) => (
+            {settings.data?.sharedFolders.map((folder, index) => (
               <li key={folder.id}>
                 <button
                   type="button"
@@ -266,8 +310,15 @@ export default function PcFilesPage() {
                       : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
                   }`}
                 >
-                  <Folder size={16} />
-                  <span className="truncate">{folder.label}</span>
+                  <Folder size={16} className="shrink-0" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate">{folder.label}</span>
+                    {index === 0 && (
+                      <span className="block text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                        Réception par défaut
+                      </span>
+                    )}
+                  </span>
                 </button>
               </li>
             ))}
@@ -354,10 +405,26 @@ export default function PcFilesPage() {
             )}
           </form>
 
-          {activeDisk && (
-            <div className="mb-3 rounded-xl bg-slate-50 px-3 py-2 text-xs text-slate-600 dark:bg-slate-800/60 dark:text-slate-300">
-              Espace disponible : <strong>{formatBytes(activeDisk.free)}</strong>
-              {activeDisk.total ? ` sur ${formatBytes(activeDisk.total)}` : ''}
+          {(listing.data?.root.diskPath || activeDisk) && (
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2.5 text-xs text-slate-600 dark:bg-slate-800/60 dark:text-slate-300">
+              <div className="min-w-0 space-y-0.5">
+                {listing.data?.root.diskPath && (
+                  <p className="break-all font-mono text-slate-700 dark:text-slate-200">
+                    Emplacement PC : {listing.data.root.diskPath}
+                  </p>
+                )}
+                {activeDisk && (
+                  <p>
+                    Espace disponible : <strong>{formatBytes(activeDisk.free)}</strong>
+                    {activeDisk.total ? ` sur ${formatBytes(activeDisk.total)}` : ''}
+                  </p>
+                )}
+              </div>
+              {activeRoot && (
+                <Button variant="secondary" onClick={() => void openOnPc(path)} className="shrink-0 py-1.5 text-xs">
+                  <FolderOpen size={14} /> Ouvrir sur le PC
+                </Button>
+              )}
             </div>
           )}
 

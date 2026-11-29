@@ -307,6 +307,8 @@ async function finalizeUpload(id, actor) {
     size: meta.size,
     deviceId: meta.actorId,
     deviceName: meta.actorName,
+    rootId: meta.rootId ?? null,
+    relativePath: meta.folder ? `${meta.folder}/${finalName}` : finalName,
     status: 'completed',
     startedAt: meta.createdAt,
   });

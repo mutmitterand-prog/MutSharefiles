@@ -10,7 +10,8 @@ export function toPosixRelative(root, target) {
   return path.relative(root, target).split(path.sep).join('/');
 }
 
-export async function listFolder(rootId, relativePath = '') {
+export async function listFolder(rootId, relativePath = '', options = {}) {
+  const { includeDiskPath = false } = options;
   const folder = await findSharedFolder(rootId);
   const dirPath = await resolveExistingInside(folder.path, relativePath);
   const currentRelative = normalizeRelativePath(relativePath);
@@ -45,7 +46,9 @@ export async function listFolder(rootId, relativePath = '') {
   });
 
   return {
-    root: { id: folder.id, label: folder.label },
+    root: includeDiskPath
+      ? { id: folder.id, label: folder.label, diskPath: dirPath, rootPath: folder.path }
+      : { id: folder.id, label: folder.label },
     path: currentRelative,
     truncated: dirents.length > MAX_ENTRIES,
     entries,

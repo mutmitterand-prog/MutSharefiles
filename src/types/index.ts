@@ -57,6 +57,8 @@ export interface HistoryEntry {
   fileName: string;
   size: number;
   deviceName: string;
+  rootId?: string | null;
+  relativePath?: string | null;
   status: TransferStatus;
   error: string | null;
   startedAt: string;
@@ -73,7 +75,7 @@ export interface FolderEntry {
 }
 
 export interface FolderListing {
-  root: { id: string; label: string };
+  root: { id: string; label: string; diskPath?: string; rootPath?: string };
   path: string;
   truncated: boolean;
   entries: FolderEntry[];

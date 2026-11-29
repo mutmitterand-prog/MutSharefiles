@@ -27,6 +27,7 @@ const NAV: NavItem<PcPage>[] = [
 
 export default function PcApp() {
   const [page, setPage] = useState<PcPage>('home');
+  const [filesRootHint, setFilesRootHint] = useState<string | null>(null);
   const { theme, toggleTheme } = useTheme();
   const requests = usePolling(() => apiRequest<{ items: PairingRequest[] }>('/api/local/pairing/requests'), 4000);
   const [handled, setHandled] = useState<string[]>([]);
@@ -57,8 +58,15 @@ export default function PcApp() {
         onOpenTransfer={page !== 'transfer' ? () => setPage('transfer') : undefined}
       >
         {page === 'home' && <PcHomePage onNavigate={() => setPage('history')} />}
-        {page === 'transfer' && <PcTransferPage />}
-        {page === 'files' && <PcFilesPage />}
+        {page === 'transfer' && (
+          <PcTransferPage
+            onOpenFiles={(rootId) => {
+              if (rootId) setFilesRootHint(rootId);
+              setPage('files');
+            }}
+          />
+        )}
+        {page === 'files' && <PcFilesPage initialRootId={filesRootHint} />}
         {page === 'devices' && <PcDevicesPage />}
         {page === 'history' && <PcHistoryPage />}
         {page === 'settings' && <PcSettingsPage theme={theme} onToggleTheme={toggleTheme} />}
