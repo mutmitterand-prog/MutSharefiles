@@ -11,8 +11,10 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.net.Uri;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Environment;
+import android.os.PowerManager;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.webkit.MimeTypeMap;
@@ -269,23 +271,17 @@ public class LanPlugin extends Plugin {
                         rootId = arr.getJSONObject(0).getString("id");
                     }
                     long accumulated = 0;
-                    byte[] buf = new byte[1024 * 1024];
+                    byte[] buf = new byte[4 * 1024 * 1024];
                     for (File f : files) {
                         if (shareCancelled) throw new IOException("Envoi annulé");
                         shareName = f.getName();
                         long fileSize = f.length();
                         MessageDigest sha = MessageDigest.getInstance("SHA-256");
-                        try (FileInputStream in = new FileInputStream(f)) {
-                            int n;
-                            while ((n = in.read(buf)) >= 0) {
-                                if (shareCancelled) throw new IOException("Envoi annulé");
-                                sha.update(buf, 0, n);
-                            }
-                        }
+
                         org.json.JSONObject body = new org.json.JSONObject();
                         body.put("name", safeName(f.getName()));
                         body.put("size", fileSize);
-                        body.put("sha256", toHex(sha.digest()));
+                        body.put("deferredHash", true);
                         body.put("rootId", rootId);
                         body.put("policy", "rename");
 
@@ -294,7 +290,17 @@ public class LanPlugin extends Plugin {
                         long offset = session.optLong("offset", 0L);
 
                         try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(f, "r")) {
-                            raf.seek(offset);
+                            if (offset > 0) {
+                                long pos = 0;
+                                while (pos < offset) {
+                                    if (shareCancelled) throw new IOException("Envoi annulé");
+                                    int want = (int) Math.min(buf.length, offset - pos);
+                                    int r = raf.read(buf, 0, want);
+                                    if (r <= 0) break;
+                                    sha.update(buf, 0, r);
+                                    pos += r;
+                                }
+                            }
                             while (offset < fileSize) {
                                 if (shareCancelled) throw new IOException("Envoi annulé");
                                 int want = (int) Math.min(buf.length, fileSize - offset);
@@ -312,6 +318,7 @@ public class LanPlugin extends Plugin {
                                     try (OutputStream os = up.getOutputStream()) { os.write(buf, 0, read); }
                                     int st = up.getResponseCode();
                                     if (st < 200 || st >= 300) throw new IOException("Bloc refusé par le PC (HTTP " + st + ")");
+                                    sha.update(buf, 0, read);
                                     offset += read;
                                     shareDone = accumulated + offset;
                                 } finally {
@@ -319,7 +326,9 @@ public class LanPlugin extends Plugin {
                                 }
                             }
                         }
-                        httpJson(origin + "/api/device/uploads/" + uploadId + "/complete", "POST", deviceToken, "{}");
+                        org.json.JSONObject completePayload = new org.json.JSONObject();
+                        completePayload.put("sha256", toHex(sha.digest()));
+                        httpJson(origin + "/api/device/uploads/" + uploadId + "/complete", "POST", deviceToken, completePayload.toString());
                         accumulated += fileSize;
                         shareDone = accumulated;
                         f.delete();
@@ -590,19 +599,52 @@ public class LanPlugin extends Plugin {
         downloadTotal = Math.max(0L, expectedSize);
         downloadSpeed = 0;
         downloadName = name;
+        UsbTransferService.start(getContext(), "Réception depuis le PC", name);
 
         new Thread(new Runnable() {
             @Override public void run() {
                 ContentResolver cr = getContext().getContentResolver();
                 Uri target = null;
                 File legacy = null;
-                File partFile = null;
+                WifiManager.WifiLock wifiLock = null;
+                PowerManager.WakeLock wakeLock = null;
                 try {
+                    try {
+                        WifiManager wm = (WifiManager) getContext().getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                        if (wm != null) {
+                            wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "transfert:lan-dl");
+                            wifiLock.setReferenceCounted(false);
+                            wifiLock.acquire();
+                        }
+                    } catch (Exception ignored) { /* verrou Wi-Fi facultatif */ }
+                    try {
+                        PowerManager pm = (PowerManager) getContext().getApplicationContext().getSystemService(Context.POWER_SERVICE);
+                        if (pm != null) {
+                            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "transfert:lan-dl");
+                            wakeLock.setReferenceCounted(false);
+                            wakeLock.acquire(60L * 60L * 1000L);
+                        }
+                    } catch (Exception ignored) { /* verrou CPU facultatif */ }
+
                     URL url = new URL(rawUrl);
                     if (!"http".equals(url.getProtocol()) && !"https".equals(url.getProtocol())) {
                         throw new IOException("Protocole de téléchargement invalide");
                     }
-                    partFile = File.createTempFile("lan-part-", ".tmp", getContext().getCacheDir());
+
+                    String mime = mimeFor(name);
+                    String relFolder = subFolder.isEmpty() ? "TRANSFERT" : "TRANSFERT/" + subFolder;
+                    if (Build.VERSION.SDK_INT >= 29) {
+                        target = createDownloadMediaStoreEntry(cr, name, relFolder);
+                    } else {
+                        File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), relFolder);
+                        if (!dir.exists() && !dir.mkdirs()) throw new IOException("Impossible de créer le dossier Téléchargements/" + relFolder);
+                        legacy = uniqueFile(dir, name);
+                    }
+
+                    boolean verifySha = expectedSha != null && !expectedSha.isEmpty();
+                    MessageDigest sha = verifySha ? MessageDigest.getInstance("SHA-256") : null;
+                    byte[] buf = new byte[1024 * 1024];
+
                     long received = 0;
                     int retries = 0;
                     final int maxRetries = 5;
@@ -632,28 +674,50 @@ public class LanPlugin extends Plugin {
                                 received = 0;
                                 downloadDone = 0;
                                 lastBytes = 0;
+                                if (sha != null) sha.reset();
                             }
                             if (!append) {
                                 long cl = conn.getContentLengthLong();
                                 if (downloadTotal <= 0 && cl > 0) downloadTotal = cl;
                             }
-                            try (InputStream in = conn.getInputStream(); FileOutputStream partOut = new FileOutputStream(partFile, append)) {
-                                byte[] buf = new byte[256 * 1024];
+
+                            OutputStream out;
+                            try {
+                                if (target != null) {
+                                    out = cr.openOutputStream(target, append ? "wa" : "wt");
+                                } else {
+                                    out = new FileOutputStream(legacy, append);
+                                }
+                            } catch (UnsupportedOperationException | IllegalArgumentException appendUnsupported) {
+                                if (append) {
+                                    // Certains appareils refusent le mode « wa » sur MediaStore : reprise propre depuis 0.
+                                    received = 0;
+                                    downloadDone = 0;
+                                    lastBytes = 0;
+                                    if (sha != null) sha.reset();
+                                    continue;
+                                }
+                                throw new IOException("Flux d'écriture indisponible.", appendUnsupported);
+                            }
+                            if (out == null) throw new IOException("Flux d'écriture indisponible.");
+
+                            try (InputStream in = conn.getInputStream(); OutputStream closeOut = out) {
                                 int n;
                                 while ((n = in.read(buf)) >= 0) {
                                     if (downloadCancelled) throw new IOException("Téléchargement annulé.");
-                                    partOut.write(buf, 0, n);
+                                    closeOut.write(buf, 0, n);
+                                    if (sha != null) sha.update(buf, 0, n);
                                     received += n;
                                     downloadDone = received;
                                     retries = 0;
                                     long now = System.currentTimeMillis();
-                                    if (now - lastTick >= 350) {
+                                    if (now - lastTick >= 250) {
                                         downloadSpeed = ((received - lastBytes) * 1000L) / Math.max(1L, now - lastTick);
                                         lastTick = now;
                                         lastBytes = received;
                                     }
                                 }
-                                partOut.flush();
+                                closeOut.flush();
                             }
                             if (expectedSize >= 0 && received < expectedSize) {
                                 throw new IOException("Flux interrompu avant la fin (" + received + "/" + expectedSize + ")");
@@ -679,38 +743,11 @@ public class LanPlugin extends Plugin {
                         throw new IOException("Fichier reçu incomplet (" + received + "/" + expectedSize + " octets).");
                     }
 
-                    MessageDigest sha = MessageDigest.getInstance("SHA-256");
-                    try (FileInputStream checkIn = new FileInputStream(partFile)) {
-                        byte[] buf = new byte[256 * 1024];
-                        int n;
-                        while ((n = checkIn.read(buf)) >= 0) sha.update(buf, 0, n);
-                    }
-                    if (expectedSha != null && !expectedSha.isEmpty()) {
+                    if (sha != null) {
                         String actualSha = toHex(sha.digest());
                         if (!expectedSha.equalsIgnoreCase(actualSha)) {
                             throw new IOException("La vérification SHA-256 a échoué. Le fichier n'a pas été enregistré.");
                         }
-                    }
-
-                    String mime = mimeFor(name);
-                    String relFolder = subFolder.isEmpty() ? "TRANSFERT" : "TRANSFERT/" + subFolder;
-                    OutputStream out;
-                    if (Build.VERSION.SDK_INT >= 29) {
-                        target = createDownloadMediaStoreEntry(cr, name, relFolder);
-                        out = cr.openOutputStream(target);
-                    } else {
-                        File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), relFolder);
-                        if (!dir.exists() && !dir.mkdirs()) throw new IOException("Impossible de créer le dossier Téléchargements/" + relFolder);
-                        legacy = uniqueFile(dir, name);
-                        out = new FileOutputStream(legacy);
-                    }
-                    if (out == null) throw new IOException("Flux d'écriture indisponible.");
-
-                    try (FileInputStream src = new FileInputStream(partFile); OutputStream closeOut = out) {
-                        byte[] buf = new byte[256 * 1024];
-                        int n;
-                        while ((n = src.read(buf)) >= 0) closeOut.write(buf, 0, n);
-                        closeOut.flush();
                     }
 
                     String savedName = name;
@@ -737,8 +774,13 @@ public class LanPlugin extends Plugin {
                     if (legacy != null) legacy.delete();
                     call.reject(e.getMessage() != null ? e.getMessage() : "Le téléchargement a échoué.");
                 } finally {
-                    if (partFile != null) partFile.delete();
+                    downloadDone = 0;
+                    downloadTotal = 0;
+                    downloadSpeed = 0;
                     downloading = false;
+                    UsbTransferService.stop(getContext());
+                    if (wifiLock != null && wifiLock.isHeld()) { try { wifiLock.release(); } catch (Exception ignored) {} }
+                    if (wakeLock != null && wakeLock.isHeld()) { try { wakeLock.release(); } catch (Exception ignored) {} }
                 }
             }
         }, "lan-download").start();
@@ -1002,7 +1044,7 @@ public class LanPlugin extends Plugin {
                         rootId = arr.getJSONObject(0).getString("id");
                     }
                     long accumulated = 0;
-                    byte[] buf = new byte[1024 * 1024];
+                    byte[] buf = new byte[4 * 1024 * 1024];
                     for (int idx = 0; idx < uriList.size(); idx++) {
                         if (shareCancelled) throw new IOException("Envoi annulé");
                         Uri u = uriList.get(idx);
@@ -1010,22 +1052,28 @@ public class LanPlugin extends Plugin {
                         shareName = fname;
 
                         MessageDigest sha = MessageDigest.getInstance("SHA-256");
-                        long exactSize = 0;
-                        try (InputStream in = cr.openInputStream(u)) {
-                            if (in == null) throw new IOException("Impossible de lire « " + fname + " »");
-                            int n;
-                            while ((n = in.read(buf)) >= 0) {
-                                if (shareCancelled) throw new IOException("Envoi annulé");
-                                sha.update(buf, 0, n);
-                                exactSize += n;
-                            }
-                        }
-                        if (sizeList.get(idx) < 0) shareTotal += exactSize;
-
+                        long exactSize = sizeList.get(idx);
+                        boolean knownSize = exactSize >= 0;
                         org.json.JSONObject body = new org.json.JSONObject();
                         body.put("name", fname);
-                        body.put("size", exactSize);
-                        body.put("sha256", toHex(sha.digest()));
+                        if (knownSize) {
+                            body.put("size", exactSize);
+                            body.put("deferredHash", true);
+                        } else {
+                            exactSize = 0;
+                            try (InputStream in = cr.openInputStream(u)) {
+                                if (in == null) throw new IOException("Impossible de lire « " + fname + " »");
+                                int n;
+                                while ((n = in.read(buf)) >= 0) {
+                                    if (shareCancelled) throw new IOException("Envoi annulé");
+                                    sha.update(buf, 0, n);
+                                    exactSize += n;
+                                }
+                            }
+                            shareTotal += exactSize;
+                            body.put("size", exactSize);
+                            body.put("sha256", toHex(sha.digest()));
+                        }
                         body.put("rootId", rootId);
                         if (!requestedFolder.isEmpty()) body.put("folder", requestedFolder);
                         body.put("policy", "rename");
@@ -1036,16 +1084,13 @@ public class LanPlugin extends Plugin {
 
                         try (InputStream upIn = cr.openInputStream(u)) {
                             if (upIn == null) throw new IOException("Flux de lecture indisponible");
-                            long toSkip = offset;
-                            while (toSkip > 0) {
-                                long skipped = upIn.skip(toSkip);
-                                if (skipped <= 0) {
-                                    int r = upIn.read(buf, 0, (int) Math.min(buf.length, toSkip));
-                                    if (r <= 0) break;
-                                    toSkip -= r;
-                                } else {
-                                    toSkip -= skipped;
-                                }
+                            long hashedPos = 0;
+                            while (hashedPos < offset) {
+                                if (shareCancelled) throw new IOException("Envoi annulé");
+                                int r = upIn.read(buf, 0, (int) Math.min(buf.length, offset - hashedPos));
+                                if (r <= 0) break;
+                                if (knownSize) sha.update(buf, 0, r);
+                                hashedPos += r;
                             }
                             while (offset < exactSize) {
                                 if (shareCancelled) throw new IOException("Envoi annulé");
@@ -1069,6 +1114,7 @@ public class LanPlugin extends Plugin {
                                     try (OutputStream os = up.getOutputStream()) { os.write(buf, 0, filled); }
                                     int st = up.getResponseCode();
                                     if (st < 200 || st >= 300) throw new IOException("Bloc refusé par le PC (HTTP " + st + ")");
+                                    if (knownSize) sha.update(buf, 0, filled);
                                     offset += filled;
                                     shareDone = accumulated + offset;
                                 } finally {
@@ -1076,7 +1122,9 @@ public class LanPlugin extends Plugin {
                                 }
                             }
                         }
-                        httpJson(origin + "/api/device/uploads/" + uploadId + "/complete", "POST", deviceToken, "{}");
+                        org.json.JSONObject completePayload = new org.json.JSONObject();
+                        if (knownSize) completePayload.put("sha256", toHex(sha.digest()));
+                        httpJson(origin + "/api/device/uploads/" + uploadId + "/complete", "POST", deviceToken, completePayload.toString());
                         accumulated += exactSize;
                         shareDone = accumulated;
                     }

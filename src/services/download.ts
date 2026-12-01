@@ -11,7 +11,7 @@ interface Ticket {
   url: string;
   fileName: string;
   size: number;
-  sha256: string;
+  sha256: string | null;
 }
 
 interface WritableFile {
@@ -129,9 +129,6 @@ const MAX_RETRIES = 6;
 // Au-delà, le téléchargement est confié au gestionnaire du navigateur (écriture directe sur le disque).
 const MEMORY_DOWNLOAD_LIMIT = 256 * 1024 * 1024;
 
-// Application Android (WebView) sans moteur natif : repli sur le navigateur.
-const IS_ANDROID_WEBVIEW = typeof navigator !== 'undefined' && /; wv\)/.test(navigator.userAgent);
-
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function requestTicket(source: Record<string, string>, token: string): Promise<Ticket> {
@@ -170,8 +167,10 @@ export async function downloadToDevice(
   control: DownloadControl = createDownloadControl(),
   subFolder = '',
 ): Promise<DownloadOutcome> {
+  if (control.cancelled) return { status: 'cancelled' };
   let ticket = await requestTicket(source, token);
-  const expected = { size: ticket.size, sha256: ticket.sha256 };
+  if (control.cancelled) return { status: 'cancelled' };
+  const expected = { size: ticket.size, sha256: ticket.sha256 ?? '' };
   const guessedMime = guessMimeType(ticket.fileName);
 
   // Dans l'APK Android, téléchargement direct en flux dans le processus de l'app (WifiBinder, 100 % hors ligne).
@@ -209,7 +208,7 @@ export async function downloadToDevice(
           });
         })
         .catch(() => undefined);
-    }, 250);
+    }, 200);
 
     try {
       const fullUrl = new URL(ticket.url, window.location.origin).toString();
@@ -243,7 +242,7 @@ export async function downloadToDevice(
   if (typeof picker === 'function') {
     const handle = await picker.call(window, { suggestedName: ticket.fileName });
     writable = await handle.createWritable();
-  } else if (IS_ANDROID_WEBVIEW || ticket.size > MEMORY_DOWNLOAD_LIMIT) {
+  } else if (ticket.size > MEMORY_DOWNLOAD_LIMIT) {
     startNativeDownload(ticket);
     return { status: 'native', fileName: ticket.fileName, mimeType: guessedMime };
   }
@@ -259,8 +258,9 @@ export async function downloadToDevice(
     status: 'active',
   });
 
-  const hasher = await createSHA256();
-  hasher.init();
+  const verifySha = Boolean(expected.sha256);
+  const hasher = verifySha ? await createSHA256() : null;
+  hasher?.init();
   let received = 0;
   let retries = 0;
   let smoothedSpeed = 0;
@@ -302,7 +302,7 @@ export async function downloadToDevice(
           if (response.status === 404 && data.error === 'DOWNLOAD_EXPIRED') {
             // Le lien dure 10 minutes : on en demande un nouveau et on reprend à la même position.
             const fresh = await requestTicket(source, token);
-            if (fresh.size !== expected.size || fresh.sha256 !== expected.sha256) {
+            if (fresh.size !== expected.size || (expected.sha256 && fresh.sha256 && fresh.sha256 !== expected.sha256)) {
               throw new ApiError(409, 'FILE_CHANGED', 'Le fichier a été modifié sur le PC pendant le téléchargement.');
             }
             ticket = fresh;
@@ -325,7 +325,7 @@ export async function downloadToDevice(
           if (done) break;
           received += value.byteLength;
           if (received > expected.size) throw new ApiError(0, 'TOO_LARGE', 'Le fichier reçu dépasse la taille annoncée.');
-          hasher.update(value);
+          hasher?.update(value);
           if (writable) await writable.write(value);
           else parts.push(value);
           retries = 0;
@@ -363,7 +363,7 @@ export async function downloadToDevice(
     }
 
     if (received !== expected.size) throw new Error('Le fichier reçu est incomplet. Relancez le téléchargement.');
-    if (hasher.digest('hex') !== expected.sha256) {
+    if (hasher && expected.sha256 && hasher.digest('hex') !== expected.sha256) {
       throw new Error('La vérification SHA-256 a échoué. Le fichier n’a pas été enregistré.');
     }
 

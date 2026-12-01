@@ -25,6 +25,23 @@ export async function getCachedSha256(filePath) {
   return pending;
 }
 
+export async function peekCachedSha256(filePath, size) {
+  const stats = await fs.stat(filePath);
+  const key = `${filePath}|${stats.size}|${Math.round(stats.mtimeMs)}`;
+  const known = cache.get(key);
+  if (known) {
+    cache.delete(key);
+    cache.set(key, known);
+    return known;
+  }
+  if (typeof size === 'number' && size > 64 * 1024 * 1024) {
+    // Précalcul en arrière-plan pour les prochains téléchargements sans bloquer le démarrage.
+    getCachedSha256(filePath).catch(() => {});
+    return null;
+  }
+  return getCachedSha256(filePath);
+}
+
 export function clearHashCacheForTests() {
   cache.clear();
 }

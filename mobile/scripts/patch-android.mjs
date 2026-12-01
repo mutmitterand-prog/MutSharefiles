@@ -27,7 +27,9 @@ const wantedManifestLines = [
   ['android.permission.ACCESS_WIFI_STATE', '<uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />'],
   ['android.permission.FOREGROUND_SERVICE', '<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />'],
   ['android.permission.FOREGROUND_SERVICE_DATA_SYNC', '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />'],
+  ['android.permission.WAKE_LOCK', '<uses-permission android:name="android.permission.WAKE_LOCK" />'],
   ['android.permission.POST_NOTIFICATIONS', '<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />'],
+  ['android.permission.REQUEST_INSTALL_PACKAGES', '<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />'],
   ['android.hardware.camera', '<uses-feature android:name="android.hardware.camera" android:required="false" />'],
   ['android.hardware.usb.host', '<uses-feature android:name="android.hardware.usb.host" android:required="false" />'],
 ];
@@ -119,15 +121,19 @@ fs.writeFileSync(
   path.join(javaDir, 'MainActivity.java'),
   `package com.transfert.app;
 
-import android.app.DownloadManager;
 import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Environment;
+import android.os.PowerManager;
+import android.provider.MediaStore;
 import android.provider.OpenableColumns;
+import android.webkit.MimeTypeMap;
 import android.webkit.URLUtil;
 import android.webkit.WebView;
 import android.widget.Toast;
@@ -135,7 +141,11 @@ import androidx.activity.OnBackPressedCallback;
 import com.getcapacitor.BridgeActivity;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -341,19 +351,119 @@ public class MainActivity extends BridgeActivity {
                 Toast.makeText(MainActivity.this, "Ce type de téléchargement n'est pas pris en charge.", Toast.LENGTH_LONG).show();
                 return;
             }
-            String fileName = extractDownloadFileName(url, contentDisposition, mimeType);
-            DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url));
-            request.setTitle(fileName);
-            if (mimeType != null && !mimeType.isEmpty() && !"application/octet-stream".equalsIgnoreCase(mimeType)) {
-                request.setMimeType(mimeType);
+            String webUrl = getBridge() != null && getBridge().getWebView() != null ? getBridge().getWebView().getUrl() : null;
+            String currentHost = webUrl != null ? Uri.parse(webUrl).getHost() : null;
+            String targetHost = Uri.parse(url).getHost();
+            boolean sameHost = currentHost != null && currentHost.equalsIgnoreCase(targetHost);
+            if (!sameHost && !isAllowedLocalHttpUrl(url)) {
+                Toast.makeText(MainActivity.this, "Adresse de téléchargement non autorisée.", Toast.LENGTH_LONG).show();
+                return;
             }
-            request.setAllowedOverMetered(true);
-            request.setAllowedOverRoaming(true);
-            request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-            request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "TRANSFERT/" + fileName);
-            DownloadManager manager = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
-            manager.enqueue(request);
-            Toast.makeText(MainActivity.this, "Téléchargement : " + fileName + " (Téléchargements/TRANSFERT)", Toast.LENGTH_LONG).show();
+            final String fileName = extractDownloadFileName(url, contentDisposition, mimeType);
+            Toast.makeText(MainActivity.this, "Téléchargement démarré : " + fileName, Toast.LENGTH_SHORT).show();
+            new Thread(() -> {
+                ContentResolver cr = getContentResolver();
+                Uri target = null;
+                File legacy = null;
+                HttpURLConnection conn = null;
+                WifiManager.WifiLock wifiLock = null;
+                PowerManager.WakeLock wakeLock = null;
+                UsbTransferService.start(getApplicationContext(), "Téléchargement", fileName);
+                try {
+                    try {
+                        WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                        if (wm != null) {
+                            wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "transfert:webview-dl");
+                            wifiLock.setReferenceCounted(false);
+                            wifiLock.acquire();
+                        }
+                    } catch (Exception ignored) {}
+                    try {
+                        PowerManager pm = (PowerManager) getApplicationContext().getSystemService(Context.POWER_SERVICE);
+                        if (pm != null) {
+                            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "transfert:webview-dl");
+                            wakeLock.setReferenceCounted(false);
+                            wakeLock.acquire(60L * 60L * 1000L);
+                        }
+                    } catch (Exception ignored) {}
+
+                    URL parsed = new URL(url);
+                    if (!"http".equals(parsed.getProtocol()) && !"https".equals(parsed.getProtocol())) {
+                        throw new IOException("Protocole invalide");
+                    }
+                    conn = (HttpURLConnection) parsed.openConnection();
+                    conn.setConnectTimeout(15000);
+                    conn.setReadTimeout(30000);
+                    conn.setUseCaches(false);
+                    conn.setInstanceFollowRedirects(false);
+                    int status = conn.getResponseCode();
+                    if (status < 200 || status >= 300) {
+                        throw new IOException("HTTP " + status);
+                    }
+
+                    OutputStream out;
+                    if (Build.VERSION.SDK_INT >= 29) {
+                        ContentValues values = new ContentValues();
+                        values.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
+                        int dot = fileName.lastIndexOf('.');
+                        String ext = dot > 0 && dot < fileName.length() - 1 ? fileName.substring(dot + 1).toLowerCase() : "";
+                        String sysMime = !ext.isEmpty() ? MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) : null;
+                        if (sysMime != null && !sysMime.isEmpty() && !"application/octet-stream".equalsIgnoreCase(sysMime)) {
+                            values.put(MediaStore.Downloads.MIME_TYPE, sysMime);
+                        }
+                        values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/TRANSFERT");
+                        values.put(MediaStore.Downloads.IS_PENDING, 1);
+                        try {
+                            target = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                        } catch (IllegalArgumentException ignored) {
+                            target = null;
+                        }
+                        if (target == null && values.containsKey(MediaStore.Downloads.MIME_TYPE)) {
+                            values.remove(MediaStore.Downloads.MIME_TYPE);
+                            target = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                        }
+                        if (target == null) throw new IOException("Création impossible dans Téléchargements");
+                        out = cr.openOutputStream(target);
+                    } else {
+                        File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "TRANSFERT");
+                        if (!dir.exists() && !dir.mkdirs()) throw new IOException("Dossier TRANSFERT inaccessible");
+                        legacy = uniqueShareFile(dir, fileName);
+                        out = new FileOutputStream(legacy);
+                    }
+                    if (out == null) throw new IOException("Flux d'écriture indisponible");
+
+                    try (InputStream in = conn.getInputStream(); OutputStream closeOut = out) {
+                        byte[] buf = new byte[1024 * 1024];
+                        int n;
+                        while ((n = in.read(buf)) >= 0) closeOut.write(buf, 0, n);
+                        closeOut.flush();
+                    }
+                    if (target != null) {
+                        ContentValues done = new ContentValues();
+                        done.put(MediaStore.Downloads.IS_PENDING, 0);
+                        cr.update(target, done, null, null);
+                    }
+                    runOnUiThread(() -> Toast.makeText(
+                        MainActivity.this,
+                        "Enregistré dans Téléchargements/TRANSFERT : " + fileName,
+                        Toast.LENGTH_LONG
+                    ).show());
+                } catch (Exception e) {
+                    if (target != null) { try { cr.delete(target, null, null); } catch (Exception ignored) {} }
+                    if (legacy != null) legacy.delete();
+                    final String msg = e.getMessage() != null ? e.getMessage() : "Erreur";
+                    runOnUiThread(() -> Toast.makeText(
+                        MainActivity.this,
+                        "Échec du téléchargement : " + msg,
+                        Toast.LENGTH_LONG
+                    ).show());
+                } finally {
+                    if (conn != null) conn.disconnect();
+                    UsbTransferService.stop(getApplicationContext());
+                    if (wifiLock != null && wifiLock.isHeld()) { try { wifiLock.release(); } catch (Exception ignored) {} }
+                    if (wakeLock != null && wakeLock.isHeld()) { try { wakeLock.release(); } catch (Exception ignored) {} }
+                }
+            }, "webview-dl").start();
         });
         handleTransfertIntent(getIntent());
     }
@@ -1411,12 +1521,36 @@ if (!gradleDeps.includes('androidx.documentfile:documentfile')) {
   fs.writeFileSync(gradlePath, gradleDeps);
 }
 
-// --- build.gradle : version
+// --- build.gradle : version et signature release persistante (si configurée par variables d'environnement)
 let gradle = fs.readFileSync(gradlePath, 'utf8');
-const versionName = process.env.APP_VERSION || '1.0.19';
-const versionCode = process.env.APP_VERSION_CODE || '19';
+const versionName = process.env.APP_VERSION || '1.0.20';
+const versionCode = process.env.APP_VERSION_CODE || '20';
 gradle = mustReplace(gradle, /versionCode \d+/, `versionCode ${versionCode}`, 'versionCode');
 gradle = mustReplace(gradle, /versionName "[^"]*"/, `versionName "${versionName}"`, 'versionName');
+
+if (process.env.ANDROID_KEYSTORE_PATH && !gradle.includes('signingConfigs')) {
+  gradle = mustReplace(
+    gradle,
+    /buildTypes\s*\{\s*\r?\n(\s*)release\s*\{/,
+    (_, indent) => `buildTypes {\n${indent}release {\n${indent}    signingConfig signingConfigs.release`,
+    'release signingConfig',
+  );
+  gradle = mustReplace(
+    gradle,
+    /(\s*)buildTypes\s*\{/,
+    (_, indent) => `${indent}signingConfigs {
+${indent}    release {
+${indent}        storeFile file(System.getenv("ANDROID_KEYSTORE_PATH"))
+${indent}        storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
+${indent}        keyAlias System.getenv("ANDROID_KEY_ALIAS")
+${indent}        keyPassword System.getenv("ANDROID_KEY_PASSWORD")
+${indent}        enableV1Signing true
+${indent}        enableV2Signing true
+${indent}    }
+${indent}}${indent}buildTypes {`,
+    'signingConfigs block',
+  );
+}
 fs.writeFileSync(gradlePath, gradle);
 
 console.log(`Projet Android adapté : version ${versionName} (code ${versionCode}).`);

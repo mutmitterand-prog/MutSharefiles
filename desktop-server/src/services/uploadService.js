@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { DATA_DIR, MAX_CHUNK_BYTES, STALE_UPLOAD_MAX_AGE_MS } from '../config.js';
@@ -15,7 +16,9 @@ import { emitAllDevicesEvent, emitLocalEvent } from './realtimeService.js';
 const SESSIONS_DIR = path.join(DATA_DIR, 'sessions');
 const SHA256_PATTERN = /^[a-f0-9]{64}$/;
 const POLICIES = ['ask', 'rename', 'overwrite'];
+const WRITE_BATCH_BYTES = 1024 * 1024;
 const busySessions = new Set();
+const sessionHashes = new Map();
 
 function sessionPaths(id) {
   return {
@@ -92,11 +95,15 @@ async function resolveTargetDirectory(meta) {
   return { folder, dir };
 }
 
-export async function createUpload({ actor, kind, name, size, sha256, rootId, folder, policy = 'ask' }) {
+export async function createUpload({ actor, kind, name, size, sha256, deferredHash = false, rootId, folder, policy = 'ask' }) {
   if (!Number.isSafeInteger(size) || size < 0) {
     throw new ApiError(400, 'INVALID_SIZE', 'La taille du fichier est invalide.');
   }
-  if (typeof sha256 !== 'string' || !SHA256_PATTERN.test(sha256)) {
+  const hasUpfrontHash = sha256 !== undefined && sha256 !== null;
+  if (hasUpfrontHash && (typeof sha256 !== 'string' || !SHA256_PATTERN.test(sha256))) {
+    throw new ApiError(400, 'INVALID_HASH', 'L\'empreinte SHA-256 est invalide.');
+  }
+  if (!hasUpfrontHash && deferredHash !== true) {
     throw new ApiError(400, 'INVALID_HASH', 'L\'empreinte SHA-256 est invalide.');
   }
   if (!POLICIES.includes(policy)) {
@@ -111,7 +118,8 @@ export async function createUpload({ actor, kind, name, size, sha256, rootId, fo
     actorName: actor.name,
     name: safeName,
     size,
-    sha256,
+    sha256: hasUpfrontHash ? sha256 : null,
+    deferredHash: Boolean(deferredHash && !hasUpfrontHash),
     policy,
     rootId: null,
     folder: '',
@@ -156,6 +164,9 @@ async function findResumableSession(wanted) {
   for (const name of names) {
     if (!/^[a-f0-9]{32}\.json$/.test(name)) continue;
     const candidate = await readJson(path.join(SESSIONS_DIR, name), null);
+    const hashMatch = wanted.sha256 !== null
+      ? candidate?.sha256 === wanted.sha256
+      : Boolean(candidate?.deferredHash && wanted.deferredHash);
     if (
       candidate &&
       candidate.status === 'uploading' &&
@@ -163,7 +174,7 @@ async function findResumableSession(wanted) {
       candidate.actorId === wanted.actorId &&
       candidate.name === wanted.name &&
       candidate.size === wanted.size &&
-      candidate.sha256 === wanted.sha256 &&
+      hashMatch &&
       candidate.rootId === wanted.rootId &&
       candidate.folder === wanted.folder
     ) {
@@ -195,19 +206,58 @@ export async function appendChunk(id, actor, offset, stream) {
         offset: current,
       });
     }
+    if (offset === 0) {
+      sessionHashes.set(id, { hash: crypto.createHash('sha256'), hashedBytes: 0 });
+    }
+    let hashState = sessionHashes.get(id);
+    if (hashState && hashState.hashedBytes !== offset) {
+      sessionHashes.delete(id);
+      hashState = undefined;
+    }
+
     const handle = await fs.open(sessionPaths(id).part, 'r+');
     let written = 0;
+    const pending = [];
+    let pendingBytes = 0;
+
+    const flushPending = async () => {
+      if (pendingBytes === 0) return;
+      const batch = pending.length === 1 ? pending[0] : Buffer.concat(pending, pendingBytes);
+      pending.length = 0;
+      const writePos = current + written;
+      await handle.write(batch, 0, batch.length, writePos);
+      if (hashState) {
+        hashState.hash.update(batch);
+        hashState.hashedBytes += batch.length;
+      }
+      written += batch.length;
+      pendingBytes = 0;
+    };
+
     try {
       for await (const chunk of stream) {
-        written += chunk.length;
-        if (written > MAX_CHUNK_BYTES) {
+        if (written + pendingBytes + chunk.length > MAX_CHUNK_BYTES) {
           throw new ApiError(413, 'CHUNK_TOO_LARGE', 'Le bloc envoyé est trop grand.');
         }
-        if (current + written > meta.size) {
+        if (current + written + pendingBytes + chunk.length > meta.size) {
           throw new ApiError(400, 'DATA_OVERFLOW', 'Le fichier envoyé est plus grand que prévu.');
         }
-        await handle.write(chunk, 0, chunk.length, current + written - chunk.length);
+        pending.push(chunk);
+        pendingBytes += chunk.length;
+        if (pendingBytes >= WRITE_BATCH_BYTES) {
+          await flushPending();
+        }
       }
+      await flushPending();
+    } catch (error) {
+      if (error instanceof ApiError) {
+        sessionHashes.delete(id);
+      } else {
+        await flushPending().catch(() => {
+          sessionHashes.delete(id);
+        });
+      }
+      throw error;
     } finally {
       await handle.close();
     }
@@ -218,17 +268,18 @@ export async function appendChunk(id, actor, offset, stream) {
 }
 
 async function discardSession(id) {
+  sessionHashes.delete(id);
   await fs.rm(sessionPaths(id).part, { force: true });
   await fs.rm(sessionPaths(id).meta, { force: true });
 }
 
-export async function completeUpload(id, actor) {
+export async function completeUpload(id, actor, finalSha256) {
   if (busySessions.has(id)) {
     throw new ApiError(409, 'UPLOAD_BUSY', 'Un bloc ou une finalisation est déjà en cours pour ce transfert.');
   }
   busySessions.add(id);
   try {
-    return await finalizeUpload(id, actor);
+    return await finalizeUpload(id, actor, finalSha256);
   } finally {
     busySessions.delete(id);
   }
@@ -247,15 +298,29 @@ async function recordFailure(meta, error) {
   });
 }
 
-async function finalizeUpload(id, actor) {
+async function finalizeUpload(id, actor, finalSha256) {
   const meta = await loadSession(id, actor);
   const current = await partSize(id);
   if (current !== meta.size) {
     throw new ApiError(409, 'INCOMPLETE', 'Le fichier n\'est pas encore entièrement reçu.', { offset: current });
   }
 
-  const actualHash = await hashFile(sessionPaths(id).part);
-  if (actualHash !== meta.sha256) {
+  let expectedSha = meta.sha256;
+  if (!expectedSha) {
+    if (typeof finalSha256 !== 'string' || !SHA256_PATTERN.test(finalSha256)) {
+      throw new ApiError(400, 'INVALID_HASH', 'L\'empreinte SHA-256 finale est invalide.');
+    }
+    expectedSha = finalSha256;
+  }
+
+  const hashState = sessionHashes.get(id);
+  sessionHashes.delete(id);
+  const actualHash =
+    hashState && hashState.hashedBytes === meta.size
+      ? hashState.hash.digest('hex')
+      : await hashFile(sessionPaths(id).part);
+
+  if (actualHash !== expectedSha) {
     await discardSession(id);
     logger.error('Intégrité SHA-256 échouée, fichier supprimé', { uploadId: id, name: meta.name, deviceId: meta.actorId });
     if (meta.kind === 'folder') await recordFailure(meta, 'Vérification SHA-256 échouée');
@@ -270,14 +335,14 @@ async function finalizeUpload(id, actor) {
       id,
       name: meta.name,
       size: meta.size,
-      sha256: meta.sha256,
+      sha256: expectedSha,
       createdAt: new Date().toISOString(),
     });
     await fs.rm(sessionPaths(id).meta, { force: true });
     logger.info('Fichier ajouté à la liste d\'envoi vers les téléphones', { uploadId: id, name: meta.name, size: meta.size });
     emitLocalEvent('outbox:updated', { action: 'added', id });
     emitAllDevicesEvent('outbox:updated', { action: 'added', id });
-    return { status: 'completed', fileName: meta.name, sha256: meta.sha256 };
+    return { status: 'completed', fileName: meta.name, sha256: expectedSha };
   }
 
   const { dir } = await resolveTargetDirectory(meta);
@@ -317,7 +382,7 @@ async function finalizeUpload(id, actor) {
   emitLocalEvent('history:updated', { direction: 'android_to_pc' });
   emitAllDevicesEvent('files:updated', { rootId: meta.rootId });
   emitAllDevicesEvent('history:updated', { direction: 'android_to_pc' });
-  return { status: 'completed', fileName: finalName, sha256: meta.sha256 };
+  return { status: 'completed', fileName: finalName, sha256: expectedSha };
 }
 
 /**

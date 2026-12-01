@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { ApiError } from '../security/ApiError.js';
-import { getCachedSha256 } from '../services/hashCache.js';
+import { peekCachedSha256 } from '../services/hashCache.js';
 import { requireDevice } from '../middleware/auth.js';
 import { removeDevice } from '../services/deviceService.js';
 import { getSettings, getSharedFolders } from '../services/settingsService.js';
@@ -92,7 +92,7 @@ export function createDeviceRouter() {
         filePath: file.filePath,
         fileName: file.name,
         size: file.size,
-        sha256: await getCachedSha256(file.filePath),
+        sha256: await peekCachedSha256(file.filePath, file.size),
       };
     } else {
       throw new ApiError(400, 'INVALID_SOURCE', 'Source de téléchargement inconnue.');

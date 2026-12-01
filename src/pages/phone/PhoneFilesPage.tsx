@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
+  CheckCircle2,
   ChevronRight,
   Download,
   ExternalLink,
@@ -8,20 +9,21 @@ import {
   Folder,
   FolderOpen,
   Loader2,
+  RotateCcw,
   Sparkles,
   XCircle,
 } from 'lucide-react';
 import { AiAnalyzeModal } from '@/components/AiModals';
 import { MediaPreviewModal, type PreviewTarget } from '@/components/MediaPreviewModal';
-import { Button, Card, EmptyState, ErrorBanner, PageHeader, ProgressBar } from '@/components/ui';
+import { Badge, Button, Card, EmptyState, ErrorBanner, PageHeader, ProgressBar } from '@/components/ui';
+import { useDownloadQueue, type DownloadQueueItem } from '@/hooks/useDownloadQueue';
 import { usePolling } from '@/hooks/usePolling';
 import { useRealtimeEvents } from '@/hooks/useRealtimeEvents';
-import { apiRequest, formatBytes } from '@/services/api';
+import { apiRequest, formatBytes, formatSpeed } from '@/services/api';
 import {
   createDownloadControl,
   createPreviewTicket,
   downloadFolderToDevice,
-  downloadToDevice,
   openNativeDownloadedFile,
   type DownloadControl,
   type FolderDownloadProgress,
@@ -51,6 +53,7 @@ export default function PhoneFilesPage({ token }: Props) {
   const [busy, setBusy] = useState(false);
   const [folderProgress, setFolderProgress] = useState<(FolderDownloadProgress & { folderName: string }) | null>(null);
   const folderControlRef = useRef<DownloadControl | null>(null);
+  const dlQueue = useDownloadQueue(token);
   const [aiQuery, setAiQuery] = useState('');
   const [aiSearching, setAiSearching] = useState(false);
   const [aiSearch, setAiSearch] = useState<AiSearchResult | null>(null);
@@ -124,31 +127,26 @@ export default function PhoneFilesPage({ token }: Props) {
     return () => window.removeEventListener('transfert:back', onBack);
   }, [previewTarget, analyzingEntry, aiSearch, location]);
 
-  const receiveFile = async (entry: FolderEntry) => {
+  const receiveFile = (entry: FolderEntry) => {
     if (!location) return;
     setError(null);
     setNotice(null);
-    setBusy(true);
-    try {
-      const res = await downloadToDevice({ source: 'folder', root: location.rootId, path: entry.path }, token, () => undefined);
-      if (res.status === 'completed') {
-        setNotice({
-          text: `Enregistré dans Téléchargements/TRANSFERT : ${res.fileName ?? entry.name}`,
-          contentUri: res.contentUri,
-          mimeType: res.mimeType,
-        });
-      } else if (res.status === 'native') {
-        setNotice({ text: 'Téléchargement confié au navigateur (voir la barre de notifications).' });
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Le téléchargement a échoué.');
-    } finally {
-      setBusy(false);
-    }
+    dlQueue.enqueue([
+      {
+        dedupKey: `folder:${location.rootId}:${entry.path}`,
+        source: { source: 'folder', root: location.rootId, path: entry.path },
+        fileName: entry.name,
+        total: entry.size,
+      },
+    ]);
   };
 
+  const hasActiveQueueDl = dlQueue.items.some(
+    (item) => item.status === 'waiting' || item.status === 'downloading' || item.status === 'paused',
+  );
+
   const receiveFolder = async (entry: FolderEntry) => {
-    if (!location || busy) return;
+    if (!location || busy || hasActiveQueueDl) return;
     setError(null);
     setNotice(null);
     setBusy(true);
@@ -212,14 +210,18 @@ export default function PhoneFilesPage({ token }: Props) {
     }
   };
 
-  const openNoticeFile = async () => {
-    if (!notice?.contentUri) return;
+  const openFileUri = async (contentUri: string, mimeType?: string) => {
     setError(null);
     try {
-      await openNativeDownloadedFile(notice.contentUri, notice.mimeType);
+      await openNativeDownloadedFile(contentUri, mimeType);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Impossible d'ouvrir ce fichier.");
     }
+  };
+
+  const openNoticeFile = async () => {
+    if (!notice?.contentUri) return;
+    await openFileUri(notice.contentUri, notice.mimeType);
   };
 
   const runAiSearch = async (event: FormEvent) => {
@@ -385,10 +387,16 @@ export default function PhoneFilesPage({ token }: Props) {
               {displayedEntries.map((entry) => {
                 const reason = 'reason' in entry ? entry.reason : '';
                 const isLoadingPreview = previewLoadingPath === entry.path;
+                const qItem: DownloadQueueItem | undefined =
+                  entry.type === 'file'
+                    ? dlQueue.items.find((i) => i.dedupKey === `folder:${location.rootId}:${entry.path}`)
+                    : undefined;
+                const pct = qItem && qItem.total > 0 ? Math.min(100, (qItem.received / qItem.total) * 100) : 0;
+
                 return (
-                  <li key={entry.path} className="flex items-center justify-between gap-2 py-2.5">
+                  <li key={entry.path} className="space-y-2 py-2.5">
                     {entry.type === 'folder' ? (
-                      <>
+                      <div className="flex items-center justify-between gap-2">
                         <button
                           type="button"
                           onClick={() => open(entry)}
@@ -403,53 +411,111 @@ export default function PhoneFilesPage({ token }: Props) {
                         <Button
                           variant="secondary"
                           onClick={() => void receiveFolder(entry)}
-                          disabled={busy}
+                          disabled={busy || hasActiveQueueDl}
                           className="min-h-[44px] shrink-0 px-3"
                           aria-label={`Télécharger le dossier ${entry.name}`}
                         >
                           <Download size={16} /> <span className="hidden sm:inline">Dossier</span>
                         </Button>
-                      </>
+                      </div>
                     ) : (
                       <>
-                        <button
-                          type="button"
-                          onClick={() => void openPreview(entry)}
-                          className="flex min-h-[44px] min-w-0 flex-1 items-center gap-3 text-left"
-                        >
-                          <File size={20} className="shrink-0 text-slate-400" />
-                          <div className="min-w-0">
-                            <p className="truncate font-medium">{entry.name}</p>
-                            <p className="text-xs text-slate-500 tabular-nums">{formatBytes(entry.size)}</p>
-                            {reason && <p className="truncate text-xs text-teal-600 dark:text-teal-300">{reason}</p>}
+                        <div className="flex items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => void openPreview(entry)}
+                            className="flex min-h-[44px] min-w-0 flex-1 items-center gap-3 text-left"
+                          >
+                            <File size={20} className="shrink-0 text-slate-400" />
+                            <div className="min-w-0">
+                              <p className="truncate font-medium">{entry.name}</p>
+                              <p className="text-xs text-slate-500 tabular-nums">{formatBytes(entry.size)}</p>
+                              {reason && <p className="truncate text-xs text-teal-600 dark:text-teal-300">{reason}</p>}
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            title="Aperçu sans télécharger"
+                            onClick={() => void openPreview(entry)}
+                            disabled={isLoadingPreview}
+                            className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+                          >
+                            {isLoadingPreview ? <Loader2 size={18} className="animate-spin" /> : <Eye size={18} />}
+                          </button>
+                          <button
+                            type="button"
+                            title="Résumer avec l'IA"
+                            onClick={() => setAnalyzingEntry(entry)}
+                            className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl text-teal-600 hover:bg-teal-50 dark:text-teal-400 dark:hover:bg-teal-500/10"
+                          >
+                            <Sparkles size={18} />
+                          </button>
+                          {qItem?.status === 'waiting' ? (
+                            <div className="flex shrink-0 items-center gap-1">
+                              <Badge tone="info">En file</Badge>
+                              <button
+                                type="button"
+                                title="Retirer de la file"
+                                onClick={() => dlQueue.cancel(qItem.key)}
+                                className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10"
+                              >
+                                <XCircle size={17} />
+                              </button>
+                            </div>
+                          ) : qItem && (qItem.status === 'downloading' || qItem.status === 'paused') ? (
+                            <button
+                              type="button"
+                              title="Annuler"
+                              onClick={() => dlQueue.cancel(qItem.key)}
+                              className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10"
+                            >
+                              <XCircle size={18} />
+                            </button>
+                          ) : qItem?.status === 'completed' ? (
+                            <div className="flex shrink-0 items-center gap-1">
+                              {qItem.contentUri ? (
+                                <Button
+                                  variant="secondary"
+                                  onClick={() => void openFileUri(qItem.contentUri!, qItem.mimeType)}
+                                  className="min-h-[44px] px-3 text-xs"
+                                >
+                                  <ExternalLink size={15} /> Ouvrir
+                                </Button>
+                              ) : (
+                                <CheckCircle2 size={18} className="text-emerald-600" />
+                              )}
+                            </div>
+                          ) : qItem?.status === 'failed' ? (
+                            <Button
+                              variant="secondary"
+                              onClick={() => dlQueue.retry(qItem.key)}
+                              className="min-h-[44px] shrink-0 px-3 text-xs text-rose-600"
+                            >
+                              <RotateCcw size={15} />
+                            </Button>
+                          ) : (
+                            <Button
+                              variant="secondary"
+                              onClick={() => receiveFile(entry)}
+                              className="min-h-[44px] shrink-0 px-3"
+                              aria-label={`Télécharger ${entry.name}`}
+                            >
+                              <Download size={16} />
+                            </Button>
+                          )}
+                        </div>
+                        {qItem && (qItem.status === 'downloading' || qItem.status === 'paused') && (
+                          <div className="space-y-1 pl-8">
+                            <ProgressBar value={pct} />
+                            <div className="flex justify-between text-xs text-slate-500 tabular-nums">
+                              <span>{pct.toFixed(0)} % · {formatBytes(qItem.received)} / {formatBytes(qItem.total)}</span>
+                              <span>{qItem.speed > 0 ? formatSpeed(qItem.speed) : 'Démarrage…'}</span>
+                            </div>
                           </div>
-                        </button>
-                        <button
-                          type="button"
-                          title="Aperçu sans télécharger"
-                          onClick={() => void openPreview(entry)}
-                          disabled={isLoadingPreview}
-                          className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
-                        >
-                          {isLoadingPreview ? <Loader2 size={18} className="animate-spin" /> : <Eye size={18} />}
-                        </button>
-                        <button
-                          type="button"
-                          title="Résumer avec l'IA"
-                          onClick={() => setAnalyzingEntry(entry)}
-                          className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl text-teal-600 hover:bg-teal-50 dark:text-teal-400 dark:hover:bg-teal-500/10"
-                        >
-                          <Sparkles size={18} />
-                        </button>
-                        <Button
-                          variant="secondary"
-                          onClick={() => void receiveFile(entry)}
-                          disabled={busy}
-                          className="min-h-[44px] shrink-0 px-3"
-                          aria-label={`Télécharger ${entry.name}`}
-                        >
-                          <Download size={16} />
-                        </Button>
+                        )}
+                        {qItem?.status === 'failed' && qItem.error && (
+                          <p className="pl-8 text-xs text-rose-600 dark:text-rose-400">{qItem.error}</p>
+                        )}
                       </>
                     )}
                   </li>
@@ -476,11 +542,17 @@ export default function PhoneFilesPage({ token }: Props) {
       {previewTarget && (
         <MediaPreviewModal
           preview={previewTarget.preview}
-          downloading={busy}
+          downloading={
+            dlQueue.items.some(
+              (i) =>
+                i.dedupKey === `folder:${location?.rootId ?? ''}:${previewTarget.entry.path}` &&
+                (i.status === 'waiting' || i.status === 'downloading'),
+            )
+          }
           onDownload={() => {
             const target = previewTarget.entry;
             setPreviewTarget(null);
-            void receiveFile(target);
+            receiveFile(target);
           }}
           onClose={() => setPreviewTarget(null)}
         />

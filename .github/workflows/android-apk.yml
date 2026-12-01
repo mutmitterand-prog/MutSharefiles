@@ -32,6 +32,58 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Calculer le numéro de version croissant
+        id: ver
+        run: |
+          CODE=$((20 + ${GITHUB_RUN_NUMBER:-0}))
+          echo "code=${CODE}" >> "$GITHUB_OUTPUT"
+          echo "name=1.0.${CODE}" >> "$GITHUB_OUTPUT"
+
+      - name: Restaurer la clé de signature persistante
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/transfert-signing
+          key: transfert-signing-keystore-v1
+
+      - name: Préparer la signature APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          mkdir -p "$HOME/.android/transfert-signing"
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASSWORD=${ANDROID_KEYSTORE_PASSWORD}" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=${ANDROID_KEY_ALIAS:-transfert}" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}" >> "$GITHUB_ENV"
+          else
+            KS="$HOME/.android/transfert-signing/release.keystore"
+            PASS_FILE="$HOME/.android/transfert-signing/keystore.pass"
+            if [ ! -f "$KS" ] || [ ! -f "$PASS_FILE" ]; then
+              rm -f "$KS" "$PASS_FILE"
+              GEN_PASS=$(openssl rand -hex 16)
+              echo -n "$GEN_PASS" > "$PASS_FILE"
+              keytool -genkeypair -v \
+                -keystore "$KS" \
+                -storepass "$GEN_PASS" \
+                -alias transfert \
+                -keypass "$GEN_PASS" \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=TRANSFERT, OU=Mobile, O=TRANSFERT, L=Local, ST=LAN, C=FR"
+            fi
+            KS_PASS=$(cat "$PASS_FILE")
+            echo "::add-mask::$KS_PASS"
+            echo "ANDROID_KEYSTORE_PATH=$KS" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASSWORD=$KS_PASS" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=transfert" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=$KS_PASS" >> "$GITHUB_ENV"
+          fi
+
       - name: Installer les dépendances Android/Capacitor
         working-directory: mobile
         run: npm install --no-audit --no-fund
@@ -43,22 +95,27 @@ jobs:
       - name: Appliquer le plugin USB OTG et les réglages Android
         working-directory: mobile
         env:
-          APP_VERSION: 1.0.15
-          APP_VERSION_CODE: 15
+          APP_VERSION: ${{ steps.ver.outputs.name }}
+          APP_VERSION_CODE: ${{ steps.ver.outputs.code }}
         run: node scripts/patch-android.mjs
 
       - name: Synchroniser Capacitor
         working-directory: mobile
         run: npx cap sync android
 
-      - name: Compiler l'APK Debug
+      - name: Compiler l'APK signé (Release sans debuggable)
         working-directory: mobile/android
-        run: ./gradlew --no-daemon assembleDebug
+        run: ./gradlew --no-daemon assembleRelease
+
+      - name: Vérifier l'intégrité et la signature de l'APK
+        run: |
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          "$APKSIGNER" verify --verbose --print-certs mobile/android/app/build/outputs/apk/release/app-release.apk
 
       - name: Publier l'APK en artefact
         uses: actions/upload-artifact@v4
         with:
-          name: TRANSFERT-Android-1.0.15-APK
-          path: mobile/android/app/build/outputs/apk/debug/app-debug.apk
+          name: TRANSFERT-Android-${{ steps.ver.outputs.name }}-APK
+          path: mobile/android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 14

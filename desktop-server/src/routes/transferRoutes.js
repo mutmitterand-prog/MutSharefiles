@@ -19,6 +19,7 @@ export function createUploadRouter(kind) {
       name: body.name,
       size: body.size,
       sha256: body.sha256,
+      deferredHash: body.deferredHash,
       rootId: body.rootId,
       folder: body.folder,
       policy: body.policy,
@@ -39,7 +40,7 @@ export function createUploadRouter(kind) {
   });
 
   router.post('/uploads/:id/complete', async (req, res) => {
-    res.json(await completeUpload(req.params.id, req.actor));
+    res.json(await completeUpload(req.params.id, req.actor, req.body?.sha256));
   });
 
   router.delete('/uploads/:id', async (req, res) => {

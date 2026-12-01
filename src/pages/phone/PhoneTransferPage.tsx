@@ -1,19 +1,17 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { InputHTMLAttributes } from 'react';
-import { Download, ExternalLink, Eye, FileUp, Loader2, Pause, Play, Share2, Upload, XCircle } from 'lucide-react';
+import { CheckCircle2, Download, ExternalLink, Eye, FileUp, Loader2, Pause, Play, RotateCcw, Share2, Upload, XCircle } from 'lucide-react';
 import { MediaPreviewModal, type PreviewTarget } from '@/components/MediaPreviewModal';
-import { Button, Card, EmptyState, PageHeader, ProgressBar, ErrorBanner } from '@/components/ui';
+import { Badge, Button, Card, EmptyState, PageHeader, ProgressBar, ErrorBanner } from '@/components/ui';
 import { UploadQueue } from '@/components/UploadQueue';
+import { useDownloadQueue, type DownloadQueueItem } from '@/hooks/useDownloadQueue';
 import { usePolling } from '@/hooks/usePolling';
 import { useRealtimeEvents } from '@/hooks/useRealtimeEvents';
 import { useUploadQueue } from '@/hooks/useUploadQueue';
 import { apiRequest, formatBytes, formatDate, formatEta, formatSpeed } from '@/services/api';
 import {
-  createDownloadControl,
   createPreviewTicket,
-  downloadToDevice,
   openNativeDownloadedFile,
-  type DownloadControl,
 } from '@/services/download';
 import {
   cancelNativeShareUpload,
@@ -259,20 +257,12 @@ function SendToPc({ token }: Props) {
   );
 }
 
-interface DownloadNotice {
-  text: string;
-  contentUri?: string;
-  mimeType?: string;
-}
-
 function ReceiveFromPc({ token }: Props) {
   const outbox = usePolling(() => apiRequest<{ items: OutboxItem[] }>('/api/device/outbox', { token }), 12000, [token]);
-  const [progress, setProgress] = useState<{ id: string; received: number; total: number; speed: number; paused: boolean } | null>(null);
+  const dlQueue = useDownloadQueue(token);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<DownloadNotice | null>(null);
   const [previewTarget, setPreviewTarget] = useState<{ preview: PreviewTarget; item: OutboxItem } | null>(null);
   const [previewLoadingId, setPreviewLoadingId] = useState<string | null>(null);
-  const controlRef = useRef<DownloadControl | null>(null);
 
   useRealtimeEvents('/api/device/events', token, (eventName) => {
     if (eventName === 'outbox:updated') {
@@ -291,36 +281,35 @@ function ReceiveFromPc({ token }: Props) {
     return () => window.removeEventListener('transfert:back', onBack);
   }, [previewTarget]);
 
-  const receive = async (item: OutboxItem) => {
+  const queueByKey = new Map<string, DownloadQueueItem>();
+  for (const qItem of dlQueue.items) {
+    queueByKey.set(qItem.dedupKey, qItem);
+  }
+
+  const receive = (item: OutboxItem) => {
     setError(null);
-    setNotice(null);
-    const control = createDownloadControl();
-    controlRef.current = control;
-    setProgress({ id: item.id, received: 0, total: item.size, speed: 0, paused: false });
-    try {
-      const result = await downloadToDevice(
-        { source: 'outbox', id: item.id },
-        token,
-        (received, total, speed) => setProgress({ id: item.id, received, total, speed, paused: control.paused }),
-        control,
-      );
-      if (result.status === 'native') {
-        setNotice({ text: 'Fichier volumineux : le téléchargement est confié au navigateur (voir la barre de notifications).' });
-      } else if (result.status === 'cancelled') {
-        setNotice({ text: 'Téléchargement annulé.' });
-      } else {
-        setNotice({
-          text: `Enregistré dans Téléchargements/TRANSFERT : ${result.fileName ?? item.name}`,
-          contentUri: result.contentUri,
-          mimeType: result.mimeType,
-        });
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Le téléchargement a échoué.');
-    } finally {
-      controlRef.current = null;
-      setProgress(null);
-    }
+    dlQueue.enqueue([
+      {
+        dedupKey: `outbox:${item.id}`,
+        source: { source: 'outbox', id: item.id },
+        fileName: item.name,
+        total: item.size,
+      },
+    ]);
+  };
+
+  const receiveAll = () => {
+    const items = outbox.data?.items ?? [];
+    if (items.length === 0) return;
+    setError(null);
+    dlQueue.enqueue(
+      items.map((item) => ({
+        dedupKey: `outbox:${item.id}`,
+        source: { source: 'outbox' as const, id: item.id },
+        fileName: item.name,
+        total: item.size,
+      })),
+    );
   };
 
   const openPreview = async (item: OutboxItem) => {
@@ -336,109 +325,174 @@ function ReceiveFromPc({ token }: Props) {
     }
   };
 
-  const openNoticeFile = async () => {
-    if (!notice?.contentUri) return;
+  const openFile = async (contentUri: string, mimeType?: string) => {
     setError(null);
     try {
-      await openNativeDownloadedFile(notice.contentUri, notice.mimeType);
+      await openNativeDownloadedFile(contentUri, mimeType);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Impossible d'ouvrir ce fichier.");
     }
   };
 
-  const togglePause = () => {
-    const control = controlRef.current;
-    if (!control) return;
-    control.paused = !control.paused;
-    setProgress((current) => (current ? { ...current, paused: control.paused, speed: 0 } : current));
-  };
-
-  const cancelDownload = () => {
-    const control = controlRef.current;
-    if (!control) return;
-    control.cancelled = true;
-    control.abort.abort();
-  };
+  const outboxItems = outbox.data?.items ?? [];
+  const hasQueuedOrActive = outboxItems.some((item) => {
+    const q = queueByKey.get(`outbox:${item.id}`);
+    return q && (q.status === 'waiting' || q.status === 'downloading' || q.status === 'paused');
+  });
 
   return (
     <>
       <Card>
-        <p className="mb-4 text-sm text-slate-500 dark:text-slate-400">
-          Fichiers mis à disposition par le PC. Prévisualisez directement ou téléchargez avec vérification SHA-256.
-        </p>
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <p className="min-w-0 flex-1 text-sm text-slate-500 dark:text-slate-400">
+            Fichiers mis à disposition par le PC. Enregistrés dans Téléchargements/TRANSFERT.
+          </p>
+          {outboxItems.length > 1 && (
+            <Button variant="secondary" onClick={receiveAll} className="min-h-[44px] shrink-0 px-3.5 text-xs">
+              <Download size={15} /> Tout recevoir ({outboxItems.length})
+            </Button>
+          )}
+        </div>
         <div className="mb-4"><ErrorBanner message={error} /></div>
-        {notice && (
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-teal-200 bg-teal-50 px-4 py-3 text-sm text-teal-800 dark:border-teal-500/30 dark:bg-teal-500/10 dark:text-teal-200">
-            <span className="min-w-0 flex-1 break-words">{notice.text}</span>
-            {notice.contentUri && (
-              <Button variant="secondary" onClick={() => void openNoticeFile()} className="min-h-[44px] shrink-0 px-3.5">
-                <ExternalLink size={16} /> Ouvrir
-              </Button>
-            )}
-          </div>
-        )}
-        {outbox.data && outbox.data.items.length > 0 ? (
+        {outboxItems.length > 0 ? (
           <ul className="divide-y divide-slate-100 dark:divide-slate-800">
-            {outbox.data.items.map((item) => (
-              <li key={item.id} className="space-y-2 py-3">
-                <div className="flex items-center justify-between gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void openPreview(item)}
-                    className="min-h-[44px] min-w-0 flex-1 text-left"
-                  >
-                    <p className="truncate font-medium">{item.name}</p>
-                    <p className="text-xs text-slate-500 tabular-nums">{formatBytes(item.size)} · {formatDate(item.createdAt)}</p>
-                  </button>
-                  <button
-                    type="button"
-                    title="Aperçu sans télécharger"
-                    onClick={() => void openPreview(item)}
-                    disabled={previewLoadingId === item.id}
-                    className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
-                  >
-                    {previewLoadingId === item.id ? <Loader2 size={18} className="animate-spin" /> : <Eye size={18} />}
-                  </button>
-                  <Button variant="secondary" onClick={() => void receive(item)} disabled={progress !== null} className="min-h-[44px] shrink-0 px-3">
-                    <Download size={16} /> Recevoir
-                  </Button>
-                </div>
-                {progress?.id === item.id && (
-                  <div className="space-y-2">
-                    <ProgressBar value={progress.total > 0 ? (progress.received / progress.total) * 100 : 0} />
-                    <div className="flex flex-wrap justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                      <span>{progress.total > 0 ? ((progress.received / progress.total) * 100).toFixed(0) : 0} %</span>
-                      <span>{progress.paused ? 'En pause' : formatSpeed(progress.speed)}</span>
-                      {!progress.paused && formatEta(progress.total - progress.received, progress.speed) && (
-                        <span>Environ {formatEta(progress.total - progress.received, progress.speed)}</span>
-                      )}
-                    </div>
-                    <div className="flex gap-2">
-                      <Button variant="secondary" onClick={togglePause} className="min-h-[44px] py-1.5 text-xs">
-                        {progress.paused ? <Play size={14} /> : <Pause size={14} />} {progress.paused ? 'Reprendre' : 'Pause'}
+            {outboxItems.map((item) => {
+              const qItem = queueByKey.get(`outbox:${item.id}`);
+              const isDownloading = qItem?.status === 'downloading' || qItem?.status === 'paused';
+              const isWaiting = qItem?.status === 'waiting';
+              const isCompleted = qItem?.status === 'completed';
+              const isNative = qItem?.status === 'native';
+              const isFailed = qItem?.status === 'failed';
+              const pct = qItem && qItem.total > 0 ? Math.min(100, (qItem.received / qItem.total) * 100) : 0;
+
+              return (
+                <li key={item.id} className="space-y-2 py-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void openPreview(item)}
+                      className="min-h-[44px] min-w-0 flex-1 text-left"
+                    >
+                      <p className="truncate font-medium">{item.name}</p>
+                      <p className="text-xs text-slate-500 tabular-nums">{formatBytes(item.size)} · {formatDate(item.createdAt)}</p>
+                    </button>
+                    <button
+                      type="button"
+                      title="Aperçu sans télécharger"
+                      onClick={() => void openPreview(item)}
+                      disabled={previewLoadingId === item.id}
+                      className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+                    >
+                      {previewLoadingId === item.id ? <Loader2 size={18} className="animate-spin" /> : <Eye size={18} />}
+                    </button>
+                    {isWaiting ? (
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <Badge tone="info">En file</Badge>
+                        <button
+                          type="button"
+                          title="Retirer de la file"
+                          onClick={() => qItem && dlQueue.cancel(qItem.key)}
+                          className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10"
+                        >
+                          <XCircle size={18} />
+                        </button>
+                      </div>
+                    ) : isDownloading && qItem ? (
+                      <Badge tone={qItem.status === 'paused' ? 'warning' : 'info'}>
+                        {qItem.status === 'paused' ? 'Pause' : `${Math.round(pct)} %`}
+                      </Badge>
+                    ) : isCompleted && qItem ? (
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {qItem.contentUri ? (
+                          <Button variant="secondary" onClick={() => void openFile(qItem.contentUri!, qItem.mimeType)} className="min-h-[44px] px-3">
+                            <ExternalLink size={15} /> Ouvrir
+                          </Button>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                            <CheckCircle2 size={15} /> Reçu
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          title="Télécharger à nouveau"
+                          onClick={() => receive(item)}
+                          className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                        >
+                          <Download size={16} />
+                        </button>
+                      </div>
+                    ) : isFailed && qItem ? (
+                      <Button variant="secondary" onClick={() => dlQueue.retry(qItem.key)} className="min-h-[44px] shrink-0 px-3 text-rose-600">
+                        <RotateCcw size={15} /> Réessayer
                       </Button>
-                      <Button variant="ghost" onClick={cancelDownload} className="min-h-[44px] py-1.5 text-xs">
-                        <XCircle size={14} /> Annuler
+                    ) : (
+                      <Button variant="secondary" onClick={() => receive(item)} className="min-h-[44px] shrink-0 px-3">
+                        <Download size={16} /> Recevoir
                       </Button>
-                    </div>
+                    )}
                   </div>
-                )}
-              </li>
-            ))}
+
+                  {isDownloading && qItem && (
+                    <div className="space-y-2">
+                      <ProgressBar value={pct} />
+                      <div className="flex flex-wrap justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                        <span>{formatBytes(qItem.received)} / {formatBytes(qItem.total)} ({pct.toFixed(0)} %)</span>
+                        <span>{qItem.status === 'paused' ? 'En pause' : qItem.speed > 0 ? formatSpeed(qItem.speed) : 'Démarrage…'}</span>
+                        {qItem.status !== 'paused' && formatEta(qItem.total - qItem.received, qItem.speed) && (
+                          <span>Environ {formatEta(qItem.total - qItem.received, qItem.speed)}</span>
+                        )}
+                      </div>
+                      <div className="flex gap-2">
+                        <Button
+                          variant="secondary"
+                          onClick={() => (qItem.status === 'paused' ? dlQueue.resume(qItem.key) : dlQueue.pause(qItem.key))}
+                          className="min-h-[44px] py-1.5 text-xs"
+                        >
+                          {qItem.status === 'paused' ? <Play size={14} /> : <Pause size={14} />} {qItem.status === 'paused' ? 'Reprendre' : 'Pause'}
+                        </Button>
+                        <Button variant="ghost" onClick={() => dlQueue.cancel(qItem.key)} className="min-h-[44px] py-1.5 text-xs">
+                          <XCircle size={14} /> Annuler
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+
+                  {isNative && (
+                    <p className="text-xs text-teal-700 dark:text-teal-300">
+                      Téléchargement volumineux confié au navigateur (voir la barre de notifications).
+                    </p>
+                  )}
+
+                  {isFailed && qItem?.error && (
+                    <p className="text-xs text-rose-600 dark:text-rose-400">{qItem.error}</p>
+                  )}
+                </li>
+              );
+            })}
           </ul>
         ) : (
           <EmptyState icon={<Upload size={22} />} title="Rien à recevoir" text="Le PC n'a mis aucun fichier à disposition pour le moment." />
+        )}
+        {!hasQueuedOrActive && dlQueue.items.some((i) => i.source.source === 'outbox' && ['completed', 'failed', 'cancelled', 'native'].includes(i.status)) && (
+          <div className="mt-3 flex justify-end">
+            <button type="button" onClick={dlQueue.clearFinished} className="text-xs text-slate-500 underline hover:text-slate-700 dark:hover:text-slate-300">
+              Effacer les états terminés
+            </button>
+          </div>
         )}
       </Card>
 
       {previewTarget && (
         <MediaPreviewModal
           preview={previewTarget.preview}
-          downloading={progress !== null}
+          downloading={
+            queueByKey.get(`outbox:${previewTarget.item.id}`)?.status === 'downloading' ||
+            queueByKey.get(`outbox:${previewTarget.item.id}`)?.status === 'waiting'
+          }
           onDownload={() => {
             const target = previewTarget.item;
             setPreviewTarget(null);
-            void receive(target);
+            receive(target);
           }}
           onClose={() => setPreviewTarget(null)}
         />

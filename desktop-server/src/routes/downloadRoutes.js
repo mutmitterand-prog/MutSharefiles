@@ -77,7 +77,9 @@ export function createDownloadRouter() {
     res.setHeader('Content-Type', mime);
     res.setHeader('Content-Disposition', contentDispositionHeader('attachment', ticket.fileName));
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('X-Content-SHA256', ticket.sha256);
+    if (ticket.sha256) {
+      res.setHeader('X-Content-SHA256', ticket.sha256);
+    }
     res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition, Content-Type, X-Content-SHA256');
     res.setHeader('Cache-Control', 'no-store');
     res.on('finish', () => {

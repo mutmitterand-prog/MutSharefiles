@@ -518,3 +518,48 @@ test('IA : application sécurisée du classement automatique et refus des collis
   );
 });
 
+test('envoi différé (deferredHash) : démarrage immédiat et vérification SHA-256 à la finalisation', async () => {
+  const actor = { id: '9'.repeat(32), name: 'O' };
+  const payload = crypto.randomBytes(2 * 1024 * 1024 + 321);
+  const s1 = await uploads.createUpload({
+    actor,
+    kind: 'folder',
+    name: 'deferred-ok.bin',
+    size: payload.length,
+    deferredHash: true,
+    rootId: 'partage',
+    folder: '',
+    policy: 'rename',
+  });
+  await uploads.appendChunk(s1.id, actor, 0, (async function* () {
+    yield payload.subarray(0, 1024 * 1024);
+    yield payload.subarray(1024 * 1024);
+  })());
+  await assert.rejects(
+    uploads.completeUpload(s1.id, actor),
+    (e) => e.code === 'INVALID_HASH',
+  );
+  const done = await uploads.completeUpload(s1.id, actor, sha(payload));
+  assert.equal(done.fileName, 'deferred-ok.bin');
+  assert.equal(sha(await fs.readFile(path.join(sharedDir, 'deferred-ok.bin'))), sha(payload));
+
+  // Empreinte finale incorrecte : le fichier temporaire est supprimé.
+  const s2 = await uploads.createUpload({
+    actor,
+    kind: 'folder',
+    name: 'deferred-bad.bin',
+    size: payload.length,
+    deferredHash: true,
+    rootId: 'partage',
+    folder: '',
+    policy: 'rename',
+  });
+  await uploads.appendChunk(s2.id, actor, 0, (async function* () { yield payload; })());
+  await assert.rejects(
+    uploads.completeUpload(s2.id, actor, 'f'.repeat(64)),
+    (e) => e.code === 'INTEGRITY_FAILED',
+  );
+  await assert.rejects(fs.access(path.join(sharedDir, 'deferred-bad.bin')));
+});
+
+

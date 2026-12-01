@@ -37,12 +37,12 @@ export const PAIRING_TOKEN_TTL_MS = 5 * 60 * 1000;
 export const PAIRING_REQUEST_TTL_MS = 2 * 60 * 1000;
 export const MAX_PENDING_PAIRING_REQUESTS = 5;
 export const DOWNLOAD_TICKET_TTL_MS = 10 * 60 * 1000;
-// Taille maximale d'un bloc accepté (1 à 64 Mo, 16 Mo par défaut) : TRANSFERT_MAX_CHUNK_MB.
+// Taille maximale d'un bloc accepté (1 à 64 Mo, 32 Mo par défaut) : TRANSFERT_MAX_CHUNK_MB.
 const requestedChunkMb = Number(process.env.TRANSFERT_MAX_CHUNK_MB);
 export const MAX_CHUNK_BYTES =
-  (Number.isFinite(requestedChunkMb) && requestedChunkMb >= 1 ? Math.min(Math.floor(requestedChunkMb), 64) : 16) * 1024 * 1024;
+  (Number.isFinite(requestedChunkMb) && requestedChunkMb >= 1 ? Math.min(Math.floor(requestedChunkMb), 64) : 32) * 1024 * 1024;
 // Taille de bloc conseillée aux clients pour démarrer (ils l'adaptent ensuite à la vitesse du réseau).
-export const DEFAULT_CHUNK_BYTES = Math.min(4 * 1024 * 1024, MAX_CHUNK_BYTES);
+export const DEFAULT_CHUNK_BYTES = Math.min(8 * 1024 * 1024, MAX_CHUNK_BYTES);
 
 export const DEFAULT_SHARED_FOLDER = {
   id: 'recus',

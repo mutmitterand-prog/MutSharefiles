@@ -3,7 +3,8 @@ import { apiRequest } from './api';
 const CHUNK_PREF_KEY = 'transfert.chunkMb';
 
 export const MIN_CHUNK_BYTES = 256 * 1024;
-const FALLBACK_LIMITS = { maxChunkBytes: 16 * 1024 * 1024, defaultChunkBytes: 4 * 1024 * 1024 };
+const MAX_AUTO_CHUNK_BYTES = 16 * 1024 * 1024;
+const FALLBACK_LIMITS = { maxChunkBytes: 32 * 1024 * 1024, defaultChunkBytes: 8 * 1024 * 1024 };
 
 export interface ServerLimits {
   maxChunkBytes: number;
@@ -50,7 +51,7 @@ export function setChunkPreferenceMb(value: number | null): void {
 
 /**
  * Détermine la taille de chaque bloc. En mode automatique, elle double quand un bloc part en moins
- * d'une seconde et diminue de moitié quand il dépasse 5 secondes (Wi-Fi faible ou saturé).
+ * d'une seconde (jusqu'à 16 Mo) et diminue de moitié quand il dépasse 5 secondes (Wi-Fi faible ou saturé).
  */
 export class ChunkSizer {
   private size: number;
@@ -58,12 +59,13 @@ export class ChunkSizer {
 
   constructor(private readonly limits: ServerLimits, preferenceMb: number | null) {
     this.fixed = preferenceMb !== null;
-    const wanted = preferenceMb !== null ? preferenceMb * 1024 * 1024 : Math.min(limits.defaultChunkBytes, 2 * 1024 * 1024);
+    const wanted = preferenceMb !== null ? preferenceMb * 1024 * 1024 : Math.min(limits.defaultChunkBytes, 8 * 1024 * 1024);
     this.size = this.clamp(wanted);
   }
 
   private clamp(value: number): number {
-    return Math.max(MIN_CHUNK_BYTES, Math.min(Math.floor(value), this.limits.maxChunkBytes));
+    const upper = this.fixed ? this.limits.maxChunkBytes : Math.min(this.limits.maxChunkBytes, MAX_AUTO_CHUNK_BYTES);
+    return Math.max(MIN_CHUNK_BYTES, Math.min(Math.floor(value), upper));
   }
 
   next(): number {
